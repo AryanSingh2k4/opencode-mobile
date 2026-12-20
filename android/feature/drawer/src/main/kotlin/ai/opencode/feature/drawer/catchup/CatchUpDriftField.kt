@@ -1,5 +1,7 @@
 package ai.opencode.feature.drawer.catchup
 
+import import android.annotation.SuppressLint
+import ai.opencode.core.ui.AgslSupport
 import ai.opencode.core.motion.rememberReduceMotion
 import ai.opencode.core.ui.OpenCodeTheme
 import android.graphics.RuntimeShader
@@ -38,6 +40,7 @@ import kotlin.math.min
  */
 @Composable
 fun CatchUpDriftFieldView(isFinished: Boolean, modifier: Modifier = Modifier) {
+    if (!AgslSupport.isAvailable) return // Android 12: no AGSL, so no field.
     val isStill = rememberReduceMotion() || rememberTouchExplorationEnabled()
     val isDark = OpenCodeTheme.colors.isDark
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -103,6 +106,7 @@ internal fun rememberTouchExplorationEnabled(): Boolean {
     return enabled
 }
 /** Owns the shader and its uniforms. */
+@SuppressLint("NewApi") // Only built by CatchUpDriftFieldView, behind AgslSupport.
 internal class CatchUpDriftRenderer {
     private val shader = RuntimeShader(SHADER)
     private val startTime = clock()

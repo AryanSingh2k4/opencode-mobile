@@ -1,5 +1,6 @@
 package ai.opencode.feature.session.agentactivity
 
+import android.annotation.SuppressLint
 import android.graphics.Paint
 import android.graphics.RuntimeShader
 
@@ -14,7 +15,7 @@ import android.graphics.RuntimeShader
  * cells in the same row-major order and skips any farther than a pitch, which composites the same
  * cells in the same order.
  *
- * minSdk is 33, so `RuntimeShader` (API 33) is always available and no Canvas fallback is needed.
+ * `RuntimeShader` needs API 33; on Android 12 (minSdk 31) the orb is skipped (see AgslSupport).
  *
  * Uniforms:
  * - `header0`: originX, originY, pitch, scale
@@ -22,6 +23,7 @@ import android.graphics.RuntimeShader
  * - `glowRGB`, `neutral`, `neutralCore`, `accent`, `accentCore`
  * - `cells[49]`: (light, fresh, accent, dotSize); dotSize 0 marks a cell outside the disc mask.
  */
+@SuppressLint("NewApi") // Only touched behind AgslSupport (AgentActivityOrb.drawOrb).
 object AgentActivityShaders {
     const val ACTIVITY_ORB_FIELD = """
 uniform float4 header0;

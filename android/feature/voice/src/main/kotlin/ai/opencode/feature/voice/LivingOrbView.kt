@@ -1,5 +1,6 @@
 package ai.opencode.feature.voice
 
+import ai.opencode.core.ui.AgslSupport
 import ai.opencode.core.motion.rememberReduceMotion
 import ai.opencode.core.tuning.AnimationTimeScale
 import android.annotation.SuppressLint
@@ -158,6 +159,7 @@ fun LivingOrbView(config: LivingOrbConfig, modifier: Modifier = Modifier, isHidd
  *
  * Android: the cell kernel runs on the CPU and its cells reach the shader as a half-float bitmap.
  */
+@SuppressLint("NewApi") // Only built by make(), behind AgslSupport.
 class WispOrbRenderer private constructor() {
     private val shader = RuntimeShader(WispOrbShaders.wispOrbFragment)
     private val sim = WispOrbSim()
@@ -308,7 +310,7 @@ class WispOrbRenderer private constructor() {
         /** `WISP_TRACE`. */
         const val traceCount = 64
 
-        fun make(): WispOrbRenderer? = runCatching { WispOrbRenderer() }.getOrNull()
+        fun make(): WispOrbRenderer? = if (!AgslSupport.isAvailable) null else runCatching { WispOrbRenderer() }.getOrNull()
     }
 }
 

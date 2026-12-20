@@ -1,5 +1,7 @@
 package ai.opencode.feature.transcript.user
 
+import import android.annotation.SuppressLint
+import ai.opencode.core.ui.AgslSupport
 import ai.opencode.core.motion.rememberReduceMotion
 import ai.opencode.core.ui.OpenCodeTheme
 import ai.opencode.feature.media.TranscriptMetrics
@@ -166,12 +168,13 @@ fun AgentMessageRevealLight(light: Double, corners: UserSurfaceCorners = UserSur
 }
 
 /** The reveal light's shader, drawn into a surface's own bounds (shared by [AgentMessageRevealLight] and the bubble fill). */
+@SuppressLint("NewApi") // The shader is built lazily, only behind AgslSupport.
 internal class AgentRevealGlow {
-    private val shader = RuntimeShader(AGENT_REVEAL_GLOW_AGSL)
-    private val brush = ShaderBrush(shader)
+    private val shader by lazy(LazyThreadSafetyMode.NONE) { RuntimeShader(AGENT_REVEAL_GLOW_AGSL) }
+    private val brush by lazy(LazyThreadSafetyMode.NONE) { ShaderBrush(shader) }
 
     fun DrawScope.draw(light: Double, corners: UserSurfaceCorners, dark: Boolean) {
-        if (light <= 1e-4) return
+        if (light <= 1e-4 || !AgslSupport.isAvailable) return // Android 12: the bubble stays flat.
         val (lift, glow) = AgentMessageReveal.colors(dark)
         val full = TranscriptMetrics.bubbleCornerRadius.value
         val tight = UserMessageRun.tightRadius.value

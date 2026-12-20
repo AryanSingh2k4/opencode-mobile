@@ -1,5 +1,6 @@
 package ai.opencode.feature.settings
 
+import android.os.Build
 import ai.opencode.core.dependencies.AppContext
 import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.strings.localized
@@ -25,7 +26,12 @@ data class AppVersion(val version: String, val build: String, val commit: String
         private fun read(): AppVersion = runCatching {
             val context = dependency(AppContext)
             val pm = context.packageManager
-            val info = pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_META_DATA.toLong()))
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_META_DATA.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_META_DATA)
+            }
             val commit = info.applicationInfo?.metaData?.getString("opencode.commit")?.takeIf { it.isNotEmpty() }
             AppVersion(info.versionName ?: "?", info.longVersionCode.toString(), commit)
         }.getOrElse { AppVersion("?", "?", null) }

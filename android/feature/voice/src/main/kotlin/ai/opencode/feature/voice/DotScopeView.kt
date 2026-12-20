@@ -1,5 +1,7 @@
 package ai.opencode.feature.voice
 
+import import android.annotation.SuppressLint
+import ai.opencode.core.ui.AgslSupport
 import ai.opencode.core.log.AppLog
 import ai.opencode.core.diagnostics.PerfTrace
 import androidx.compose.runtime.getValue
@@ -165,6 +167,7 @@ object DotScopePalette {
  * packing run on Default. The mutex covers both, so frames never advance the simulation or reuse
  * its buffer concurrently.
  */
+@SuppressLint("NewApi") // Only built by make() and prepare(), behind AgslSupport.
 class DotScopeRenderer private constructor() {
     private var simulation = DotScopeSimulation()
     private var lastFrame: Double? = null
@@ -366,7 +369,7 @@ class DotScopeRenderer private constructor() {
          * at most once a launch.
          */
         fun prepare() {
-            if (prepared) return
+            if (prepared || !AgslSupport.isAvailable) return
             prepared = true
             Thread { runCatching { RuntimeShader(DotScopeShaders.dotScopeFragment) } }.start()
         }
@@ -385,7 +388,7 @@ class DotScopeRenderer private constructor() {
         /** Whether display frame [frame] draws: all of them, or every other one while quiet. */
         fun drawsFrame(isQuiet: Boolean, frame: Long): Boolean = !isQuiet || frame % 2 == 0L
 
-        fun make(): DotScopeRenderer? = runCatching { DotScopeRenderer() }
+        fun make(): DotScopeRenderer? = if (!AgslSupport.isAvailable) null else runCatching { DotScopeRenderer() }
             .onFailure { AppLog.voice.error("dot_scope_shader_failed type=${it.javaClass.simpleName}") }
             .getOrNull()
 

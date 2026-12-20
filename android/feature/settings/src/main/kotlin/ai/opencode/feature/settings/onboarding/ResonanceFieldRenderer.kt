@@ -1,5 +1,6 @@
 package ai.opencode.feature.settings.onboarding
 
+import import android.annotation.SuppressLint
 import ai.opencode.core.tuning.AnimationTimeScale
 import ai.opencode.core.tuning.TunableSpring
 import android.graphics.Canvas
@@ -52,6 +53,7 @@ internal class ResonanceSpring(var value: Double) {
  * lattice, the ground shader paints behind it, the needles go in one batch of vertices, and the
  * mark shader draws over them. A plain object, used on the main thread.
  */
+@SuppressLint("NewApi") // Only used by ResonanceFieldView, behind AgslSupport.
 internal class ResonanceFieldRenderer {
     var isDark = true
     var reduceMotion = false

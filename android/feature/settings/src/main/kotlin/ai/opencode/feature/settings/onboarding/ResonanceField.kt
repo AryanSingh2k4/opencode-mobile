@@ -1,5 +1,7 @@
 package ai.opencode.feature.settings.onboarding
 
+import import android.annotation.SuppressLint
+import ai.opencode.core.ui.AgslSupport
 import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.haptics.FieldHapticEvent
 import ai.opencode.core.haptics.HapticsClient
@@ -290,8 +292,10 @@ internal class ResonanceFieldProbe(
  * the screen isn't resumed; under Reduce Motion time stops and drawing stops once settled, while
  * a touch still wakes it. Over the camera only the needles draw.
  */
+@SuppressLint("NewApi") // The shaders are built only behind AgslSupport.
 @Composable
 fun ResonanceFieldView(scene: ResonanceFieldScene, input: ResonanceFieldInput, modifier: Modifier = Modifier) {
+    if (!AgslSupport.isAvailable) return // Android 12: no AGSL, so no field.
     val reduceMotion = rememberReduceMotion()
     val isDark = OpenCodeTheme.colors.isDark
     val renderer = remember { ResonanceFieldRenderer() }
