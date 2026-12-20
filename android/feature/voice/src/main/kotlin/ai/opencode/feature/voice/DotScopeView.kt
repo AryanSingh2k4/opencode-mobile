@@ -1,6 +1,6 @@
 package ai.opencode.feature.voice
 
-import import android.annotation.SuppressLint
+import android.annotation.SuppressLint
 import ai.opencode.core.ui.AgslSupport
 import ai.opencode.core.log.AppLog
 import ai.opencode.core.diagnostics.PerfTrace
@@ -8,7 +8,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import ai.opencode.core.motion.rememberReduceMotion
 import ai.opencode.core.ui.OpenCodeTheme
-import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import androidx.core.graphics.createBitmap
 import android.graphics.BitmapShader
