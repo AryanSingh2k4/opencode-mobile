@@ -236,3 +236,18 @@ object AudioSessionHaptics {
             " allow=${if (audio.allowsHaptics) 1 else 0} dictating=${if (audio.dictating) 1 else 0}" +
             " call=${if (callActive) 1 else 0} other=${if (audio.otherAudio) 1 else 0}"
 }
+
+/**
+ * Plays an effect as touch feedback. Android 13+ (API 33) tags it with `VibrationAttributes`
+ * (`USAGE_TOUCH`) so it follows the touch-feedback setting; Android 12 has no such API and plays
+ * the effect with the vibrator's defaults. Lives here because only this file may use `Vibrator`.
+ */
+object TouchVibration {
+    fun vibrate(vibrator: android.os.Vibrator, effect: android.os.VibrationEffect) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            vibrator.vibrate(effect, android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_TOUCH))
+        } else {
+            vibrator.vibrate(effect)
+        }
+    }
+}
