@@ -1,5 +1,7 @@
 package ai.opencode.feature.settings.connection
 
+import import android.annotation.SuppressLint
+import ai.opencode.core.ui.AgslSupport
 import ai.opencode.core.motion.rememberReduceMotion
 import ai.opencode.core.ui.OpenCodeTheme
 import android.graphics.Bitmap
@@ -41,6 +43,7 @@ import kotlin.math.sqrt
  */
 @Composable
 fun ConnectionScopeView(monitor: ConnectionMonitor, isHidden: Boolean, modifier: Modifier = Modifier) {
+    if (!AgslSupport.isAvailable) return // Android 12: no AGSL, so no scope.
     val reduceMotion = rememberReduceMotion()
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val isPaused = isHidden || !lifecycle.isAtLeast(Lifecycle.State.RESUMED)
@@ -131,6 +134,7 @@ internal data class ScopePalette(val main: ScopeColor, val mainCore: ScopeColor,
  * Rasterises the trace on the CPU each frame and draws the lit grid. A plain object owned by the
  * view (per-frame motion lives here, not in a reducer).
  */
+@SuppressLint("NewApi") // Only built by ConnectionScopeView, behind AgslSupport.
 internal class ConnectionScopeRenderer {
     companion object {
         /**

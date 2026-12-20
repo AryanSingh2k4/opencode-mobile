@@ -1,5 +1,7 @@
 package ai.opencode.feature.session.agentactivity
 
+import android.annotation.SuppressLint
+import ai.opencode.core.ui.AgslSupport
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.nativeCanvas
@@ -194,8 +196,10 @@ object AgentActivityOrb {
      * Draws [field] centred on this scope's square layout box, its glow spilling [margin] past it.
      * Nothing when [field] is null. Main thread only (shared shader).
      */
+    @SuppressLint("NewApi") // The shader is touched only behind AgslSupport.
     fun DrawScope.drawOrb(field: GyroField?, cells: List<GyroCell> = GyroCell.seven, dark: Boolean) {
         field ?: return
+        if (!AgslSupport.isAvailable) return // Android 12: no AGSL, so no orb.
         val box = min(size.width, size.height)
         val sizeDp = box / density
         val m = margin(sizeDp) * density

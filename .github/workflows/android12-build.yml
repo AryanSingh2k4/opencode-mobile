@@ -1,0 +1,80 @@
+# Fork-only build for the Android 12 (minSdk 31) port. Upstream's ci.yml needs a Blacksmith runner,
+# which forks don't have, so this uses a plain GitHub-hosted runner. Each stage is its own step so a
+# failing lint or test run still leaves the APK and the reports.
+name: Android 12 build
+
+on:
+  push:
+    branches: [android12-compat]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: stamp
+        run: echo "sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+        working-directory: .
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install the SDK platform and build tools
+        run: yes | sdkmanager "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Translations
+        run: python3 scripts/translations.py all
+
+      - name: Assemble debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Name the APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk "../opencode-android12-${{ steps.stamp.outputs.sha }}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opencode-android12-${{ steps.stamp.outputs.sha }}
+          path: opencode-android12-${{ steps.stamp.outputs.sha }}.apk
+          retention-days: 30
+
+      - name: Lint (NewApi catches API 32 and below problems)
+        run: ./gradlew lintDebug --continue
+        continue-on-error: true
+        id: lint
+
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest --continue
+        continue-on-error: true
+        id: tests
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-${{ steps.stamp.outputs.sha }}
+          path: |
+            android/**/build/reports/
+            android/**/build/test-results/
+          retention-days: 7
+
+      - name: Fail if lint or tests failed
+        if: steps.lint.outcome == 'failure' || steps.tests.outcome == 'failure'
+        run: exit 1
