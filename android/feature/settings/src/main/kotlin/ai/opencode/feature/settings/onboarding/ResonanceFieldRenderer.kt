@@ -1,6 +1,6 @@
 package ai.opencode.feature.settings.onboarding
 
-import import android.annotation.SuppressLint
+import android.annotation.SuppressLint
 import ai.opencode.core.tuning.AnimationTimeScale
 import ai.opencode.core.tuning.TunableSpring
 import android.graphics.Canvas

@@ -1,6 +1,6 @@
 package ai.opencode.feature.settings.onboarding
 
-import import android.annotation.SuppressLint
+import android.annotation.SuppressLint
 import ai.opencode.core.ui.AgslSupport
 import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.haptics.FieldHapticEvent

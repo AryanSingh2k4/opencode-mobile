@@ -1,6 +1,6 @@
 package ai.opencode.feature.drawer.catchup
 
-import import android.annotation.SuppressLint
+import android.annotation.SuppressLint
 import ai.opencode.core.ui.AgslSupport
 import ai.opencode.core.motion.rememberReduceMotion
 import ai.opencode.core.ui.OpenCodeTheme
