@@ -8,7 +8,6 @@ import ai.opencode.core.diagnostics.LabMarks
 import ai.opencode.core.log.AppLog
 import android.media.AudioManager
 import android.content.Context
-import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibrationEffect.Composition
 import android.os.Vibrator
@@ -139,7 +138,6 @@ internal class LiveHaptics(context: Context) {
         LabMarks.mark(AudioSessionHaptics.traceLine(kind, appActive = active, callActive = AudioSessionHaptics.isCallActive(), audio = audio))
     }
 
-    private val touch = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
     private val grainEffects = arrayOfNulls<VibrationEffect>(FieldGrain.Kind.entries.size * FieldGrain.LEVELS)
 
     /** One field grain: a single primitive on touch attributes, or nothing without primitive support. */
@@ -155,7 +153,7 @@ internal class LiveHaptics(context: Context) {
             effect = VibrationEffect.startComposition().addPrimitive(primitive, FieldGrain.scale(level)).compose()
             grainEffects[index] = effect
         }
-        runCatching { vibrator.vibrate(effect, touch) }
+        runCatching { TouchVibration.vibrate(vibrator, effect) }
             .onFailure { AppLog.app.error { "Field haptic failed: ${it::class.java.simpleName}" } }
     }
 

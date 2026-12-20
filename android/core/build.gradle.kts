@@ -19,6 +19,8 @@ dependencies {
     api(libs.compose.ui.tooling.preview)
     debugApi(libs.compose.ui.tooling)
     api(libs.androidx.core.ktx)
+    // ActivityBack: the Android 12 Back dispatcher (OnBackPressedDispatcher).
+    api(libs.androidx.activity.compose)
     api(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.datastore.preferences)

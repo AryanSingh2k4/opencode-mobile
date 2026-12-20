@@ -1,5 +1,6 @@
 package ai.opencode.feature.session
 
+import ai.opencode.core.ui.ActivityBack
 import ai.opencode.core.R as CoreR
 import ai.opencode.core.motion.MotionPhase
 import ai.opencode.core.motion.MotionPose
@@ -21,7 +22,6 @@ import ai.opencode.feature.transcript.R as TranscriptR
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
@@ -297,9 +297,8 @@ private fun CommentPanelBackHandler(enabled: Boolean, onBack: () -> Unit) {
     val currentOnBack by rememberUpdatedState(onBack)
     DisposableEffect(activity, enabled) {
         if (!enabled) return@DisposableEffect onDispose { }
-        val callback = OnBackInvokedCallback { currentOnBack() }
-        activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
-        onDispose { activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback) }
+        val remove = ActivityBack.register(activity, OnBackInvokedDispatcher.PRIORITY_OVERLAY) { currentOnBack() }
+        onDispose(remove)
     }
 }
 

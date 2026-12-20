@@ -1,5 +1,6 @@
 package ai.opencode.feature.composer
 
+import ai.opencode.core.ui.ActivityBack
 import ai.opencode.core.motion.rememberReduceMotion
 import ai.opencode.core.sharing.FileDirectory
 import ai.opencode.core.sharing.SharedKey
@@ -16,7 +17,6 @@ import ai.opencode.feature.composer.plusmenu.findActivity
 import ai.opencode.server.model.AgentDisplayName
 import ai.opencode.server.model.OpenCodeAutocompleteAgent
 import android.os.SystemClock
-import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -228,9 +228,8 @@ private fun AgentMenuBackHandler(enabled: Boolean, onBack: () -> Unit) {
     val currentOnBack by rememberUpdatedState(onBack)
     DisposableEffect(activity, enabled) {
         if (!enabled) return@DisposableEffect onDispose { }
-        val callback = OnBackInvokedCallback { currentOnBack() }
-        activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
-        onDispose { activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback) }
+        val remove = ActivityBack.register(activity, OnBackInvokedDispatcher.PRIORITY_OVERLAY) { currentOnBack() }
+        onDispose(remove)
     }
 }
 

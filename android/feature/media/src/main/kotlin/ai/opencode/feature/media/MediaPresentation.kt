@@ -1,5 +1,6 @@
 package ai.opencode.feature.media
 
+import ai.opencode.core.ui.ActivityBack
 import ai.opencode.core.store.Store
 
 import ai.opencode.core.motion.Motion
@@ -1560,9 +1561,8 @@ internal fun MediaBackHandler(enabled: Boolean, onBack: () -> Unit) {
     val currentOnBack by rememberUpdatedState(onBack)
     DisposableEffect(activity, enabled) {
         if (!enabled) return@DisposableEffect onDispose { }
-        val callback = OnBackInvokedCallback { currentOnBack() }
-        activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
-        onDispose { activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback) }
+        val remove = ActivityBack.register(activity, OnBackInvokedDispatcher.PRIORITY_OVERLAY) { currentOnBack() }
+        onDispose(remove)
     }
 }
 
@@ -1586,10 +1586,13 @@ internal fun MediaPredictiveBackHandler(
     val currentOnInvoked by rememberUpdatedState(onInvoked)
     DisposableEffect(activity, enabled) {
         if (!enabled) return@DisposableEffect onDispose { }
-        // Android 13 reports no gesture progress to apps, so back there only dismisses.
-        val callback = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            OnBackInvokedCallback { currentOnInvoked() }
-        } else object : OnBackAnimationCallback {
+        // Android 13 reports no gesture progress to apps, and Android 12 has no platform back
+        // dispatcher, so back there only dismisses.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val remove = ActivityBack.register(activity, OnBackInvokedDispatcher.PRIORITY_OVERLAY) { currentOnInvoked() }
+            return@DisposableEffect onDispose(remove)
+        }
+        val callback = object : OnBackAnimationCallback {
             override fun onBackStarted(backEvent: BackEvent) {
                 currentOnStarted()
             }
