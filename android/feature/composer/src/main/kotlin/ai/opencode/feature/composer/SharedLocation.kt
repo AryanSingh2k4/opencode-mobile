@@ -19,6 +19,7 @@ import ai.opencode.core.ui.SFSymbol
 import ai.opencode.core.ui.ThemeSharedKeys
 import ai.opencode.core.sharing.shared
 import ai.opencode.core.ui.openCodeTapTarget
+import android.os.Build
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -420,6 +421,13 @@ private object LiveLocation {
     private suspend fun reverseGeocode(context: Context, fix: Location): Address? {
         if (!Geocoder.isPresent()) return null
         return withTimeoutOrNull(geocodeTimeout) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                // The listener overload is API 33; Android 12 has only the blocking call.
+                return@withTimeoutOrNull withContext(Dispatchers.IO) {
+                    @Suppress("DEPRECATION")
+                    runCatching { Geocoder(context).getFromLocation(fix.latitude, fix.longitude, 1)?.firstOrNull() }.getOrNull()
+                }
+            }
             suspendCancellableCoroutine { continuation ->
                 runCatching {
                     Geocoder(context).getFromLocation(fix.latitude, fix.longitude, 1, object : Geocoder.GeocodeListener {
