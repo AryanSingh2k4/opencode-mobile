@@ -1,5 +1,6 @@
 package ai.opencode.feature.transcript.user
 
+import ai.opencode.core.ui.ActivityBack
 import ai.opencode.core.R as CoreR
 import ai.opencode.feature.transcript.rows.LocalRowHeightMotion
 import ai.opencode.feature.transcript.rows.DisclosureMotion
@@ -28,7 +29,6 @@ import ai.opencode.server.model.SessionLink
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -589,10 +589,9 @@ private fun SelectionBackHandler(onBack: () -> Unit) {
     val activity = LocalContext.current.findActivity() ?: return
     val current by rememberUpdatedState(onBack)
     DisposableEffect(activity) {
-        val callback = OnBackInvokedCallback { current() }
         // Above the app's own handlers (default priority), below a full-screen viewer (overlay).
-        activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT + 1, callback)
-        onDispose { activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback) }
+        val remove = ActivityBack.register(activity, OnBackInvokedDispatcher.PRIORITY_DEFAULT + 1) { current() }
+        onDispose(remove)
     }
 }
 
