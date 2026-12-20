@@ -66,6 +66,14 @@ jobs:
         continue-on-error: true
         id: tests
 
+      - name: Print lint errors and failed tests
+        if: always()
+        run: |
+          echo "=== LINT ERRORS ==="
+          find . -name 'lint-results-debug.txt' -print0 | xargs -0 -r grep -h -E '^\S+\.(kt|xml|kts):[0-9]+: Error' | sed 's#.*/android/##' | sort -u || true
+          echo "=== FAILED TESTS ==="
+          find . -path '*test-results*' -name 'TEST-*.xml' -print0 | xargs -0 -r grep -l '<failure' | sed 's#.*/android/##' || true
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
