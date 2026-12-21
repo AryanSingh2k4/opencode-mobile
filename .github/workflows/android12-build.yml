@@ -47,6 +47,9 @@ jobs:
       - name: Assemble debug APK
         run: ./gradlew assembleDebug --stacktrace
 
+      - name: Verify universal APK signature
+        run: $ANDROID_HOME/build-tools/37.0.0/apksigner verify --verbose app/build/outputs/apk/debug/app-debug.apk
+
       - name: Name the APK
         run: cp app/build/outputs/apk/debug/app-debug.apk "../opencode-android12-${{ steps.stamp.outputs.sha }}.apk"
 
@@ -54,6 +57,21 @@ jobs:
         with:
           name: opencode-android12-${{ steps.stamp.outputs.sha }}
           path: opencode-android12-${{ steps.stamp.outputs.sha }}.apk
+          retention-days: 30
+
+      - name: Assemble Galaxy M31 arm64 APK
+        run: ./gradlew assembleDebug -Popencode.samsungM31Arm64Only=true --stacktrace
+
+      - name: Verify Galaxy M31 APK signature
+        run: $ANDROID_HOME/build-tools/37.0.0/apksigner verify --verbose app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Name Galaxy M31 APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk "../opencode-samsung-m31-arm64-${{ steps.stamp.outputs.sha }}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opencode-samsung-m31-arm64-${{ steps.stamp.outputs.sha }}
+          path: opencode-samsung-m31-arm64-${{ steps.stamp.outputs.sha }}.apk
           retention-days: 30
 
       - name: Lint (NewApi catches API 32 and below problems)

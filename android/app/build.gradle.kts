@@ -10,10 +10,16 @@ val appLanguages = listOf(
     "sv", "tg", "th", "tk", "tr", "uk", "uz", "vi", "zh-rCN", "zh-rTW",
 )
 
+val samsungM31Arm64Only = providers.gradleProperty("opencode.samsungM31Arm64Only").orNull == "true"
+
 android {
     namespace = "ai.opencode.app"
     defaultConfig {
         applicationId = "ai.opencode.mobilecode"
+        if (samsungM31Arm64Only) {
+            // Galaxy M31 uses a 64-bit Exynos 9611; keep the universal build as the default.
+            ndk { abiFilters.add("arm64-v8a") }
+        }
         // CI stamps builds so testers can tell them apart: the version code (each build installs
         // over the last), the release's version (OC_VERSION_NAME) for releases, else the short
         // commit SHA in the name.
