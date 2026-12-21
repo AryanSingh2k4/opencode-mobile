@@ -29,7 +29,7 @@ android {
     // The release bundle is built unsigned; android-release.yml signs it with the Play upload key.
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
+            applicationIdSuffix = ".debug092"
         }
         release {
             // R8 is what makes Compose fast in release: it strips the debug-only paths, inlines

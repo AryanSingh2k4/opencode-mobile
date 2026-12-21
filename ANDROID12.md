@@ -2,7 +2,7 @@
 
 This fork targets the exact official Android release shown in the Play Store screenshot: `v0.9.2` (Play Store updated December 11, 2026; app released November 8). The source baseline is the upstream tag `android/v0.9.2` (commit `1330c704`). The fork's Android 12 compatibility changes are applied on top.
 
-The APK's displayed version is `0.9.2` (version code `2030`), matching that Play release. Debug builds still use the app name **OpenCode Dev** and a separate `.debug` package ID.
+The APK's displayed version is `0.9.2` (version code `2030`), matching that Play release. Debug builds still use the app name **OpenCode Dev** and a separate `.debug092` package ID so they can install beside the working pre-v0.9.0 debug app without replacing its data.
 
 This fork lowers the Android app's `minSdk` from 33 to 31 (Android 12 and 12L), so it installs on API 31 and 32 devices. The Samsung M31 build packages only `arm64-v8a`.
 
