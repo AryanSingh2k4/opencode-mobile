@@ -5,24 +5,8 @@ import UIKit
 nonisolated enum MediaAttachmentFailure: Error, Equatable, Sendable {
   case unavailable
   case failed
-}
-
-nonisolated struct MediaAttachmentRetryState: Equatable, Sendable {
-  var failure: MediaAttachmentFailure?
-  var attempt = 0
-
-  var isTransientFailure: Bool {
-    failure == .failed
-  }
-
-  mutating func beginLoad() {
-    failure = nil
-  }
-
-  mutating func retry() {
-    failure = nil
-    attempt += 1
-  }
+  /// Only the original would do, and nobody asked for it.
+  case needsTap
 }
 
 /// Shown when a `media:<hash>` reference answers 404 or arrives as the
@@ -110,8 +94,15 @@ struct UserImageAttachmentTile: View {
   let onPreviewImage: (TranscriptImagePreview) -> Void
 
   @Environment(\.transcriptDragContext) private var dragContext
+  @Environment(\.displayScale) private var displayScale
   @State private var loadedImage: UIImage?
   @State private var retryState = MediaAttachmentRetryState()
+  @State private var place = MediaTilePlace.away
+
+  private var usesPreviews: Bool { MediaReferenceResolver.usesPreviews(attachment.mediaHash, server: dragContext.server) }
+  private var previewSize: MediaPreviewSize {
+    .filling(squarePoints: side, scale: displayScale, aspect: attachment.aspectRatio)
+  }
 
   /// Never decoded here: the task below does that, off the main thread.
   private var resolvedImage: UIImage? {
@@ -143,9 +134,7 @@ struct UserImageAttachmentTile: View {
       .buttonStyle(.plain)
       .disabled(isPending)
       .transcriptDragSource(
-        isPending || dragData == nil
-          ? nil
-          : .imageAttachment(id: attachment.id, data: dragData!, name: attachment.name ?? "image-\(index + 1)"),
+        isPending ? nil : .attachment(attachment, data: dragData, name: attachment.name ?? "image-\(index + 1)", server: dragContext.server),
         cornerRadius: TranscriptMetrics.cardCornerRadius
       )
       .accessibilityLabel(images.count == 1 ? "Open attached image" : "Open attached image \(index + 1) of \(images.count)")
@@ -165,16 +154,37 @@ struct UserImageAttachmentTile: View {
         .clipShape(shape)
         .background(SendLandingProbe(itemID: SendLandingProbe.imageID(messageID, index: index)).accessibilityHidden(true))
     } else {
-      ZStack {
-        InlineImageBacking()
-        AgentImageWaiting()
+      Group {
+        if usesPreviews {
+          Button { retryState.request() } label: {
+            MediaLoadingPlaceholder(attachment: attachment, load: retryState, size: previewSize) { place = $0 }
+          }
+          // Not dimmed while it can't be tapped.
+          .buttonStyle(ComposerPhotoViewer.TileButtonStyle())
+          .allowsHitTesting(retryState.isHeld)
+          .disabled(!retryState.isHeld)
+          .accessibilityLabel(
+            retryState.isHeld ? MediaLoadingPlaceholder.title(attachment, retryState, size: previewSize) : "Loading image")
+          .accessibilityIdentifier(retryState.isHeld ? "media-load" : "media-loading")
+        } else {
+          ZStack {
+            InlineImageBacking()
+            AgentImageWaiting()
+          }
+        }
       }
       .frame(width: side, height: side)
       .inlineImageEdge(shape)
       .background(SendLandingProbe(itemID: SendLandingProbe.imageID(messageID, index: index)).accessibilityHidden(true))
-      .task(id: loadID) {
+      .task(id: "\(loadID)|\(place)") {
+        guard await MediaReferenceResolver.isTurn(of: attachment, at: place, server: dragContext.server) else { return }
         retryState.beginLoad()
-        let result = await MediaReferenceResolver.loadImage(server: dragContext.server, attachment: attachment)
+        let result = await MediaReferenceResolver.loadImage(
+          server: dragContext.server, attachment: attachment,
+          preview: MediaPreviewRequest(isRequested: retryState.isRequested, size: previewSize) { event in
+            Task { @MainActor in retryState.receive(event) }
+          }
+        )
         guard !Task.isCancelled else { return }
         switch result {
         case let .success(image):
@@ -222,10 +232,15 @@ struct ToolImageMosaicTile: View {
   @Environment(\.transcriptDragContext) private var dragContext
   @State private var loadedImage: UIImage?
   @State private var retryState = MediaAttachmentRetryState()
+  @State private var place = MediaTilePlace.away
+
+  private var usesPreviews: Bool { MediaReferenceResolver.usesPreviews(attachment.mediaHash, server: dragContext.server) }
 
   private var resolvedImage: UIImage? {
     loadedImage ?? initialImage ?? MediaReferenceResolver.cachedThumbnail(for: attachment, maxLongEdge: maxLongEdge)
   }
+
+  private var previewSize: MediaPreviewSize { .fitting(maxLongEdge: maxLongEdge, aspect: attachment.aspectRatio) }
 
   /// The load task's identity. It includes whether the image is shown and the
   /// decode size bucket, so the task runs again when a memory warning empties
@@ -273,11 +288,16 @@ struct ToolImageMosaicTile: View {
       // SwiftUI starts `.task` outside the dependencies this body is drawn
       // with (a test's or preview's `withDependencies`), so carry them in.
       let dependencies = withEscapedDependencies { $0 }
-      Button { onPreview(attachment.id) } label: {
+      let isHeld = resolved == nil && retryState.isHeld && overflowCount == 0
+      Button {
+        if isHeld { retryState.request() } else { onPreview(attachment.id) }
+      } label: {
         ZStack {
           InlineImageBacking(hasDarkInk: resolved != nil && MediaReferenceResolver.hasDarkInk(attachment))
           if let image = resolved {
             MediaThumbnail(image: image, ids: tileIDs, fits: false, cornerRadius: cornerRadius, corners: corners)
+          } else if usesPreviews {
+            MediaLoadingPlaceholder(attachment: attachment, load: overflowCount > 0 ? .init() : retryState, size: previewSize) { place = $0 }
           } else {
             AgentImageWaiting()
           }
@@ -292,14 +312,15 @@ struct ToolImageMosaicTile: View {
       .transcriptDragSource(
         overflowCount > 0
           ? nil
-          : dragData.map { .imageAttachment(id: attachment.id, data: $0, name: name) },
+          : resolved == nil && dragData == nil
+            ? nil : .attachment(attachment, data: dragData, name: name, server: dragContext.server),
         cornerRadius: cornerRadius
       )
       .inlineImageMenu(
         outline: shape, image: overflowCount > 0 ? nil : resolved, name: name,
         source: attachment.mediaHash.map(OpenCodeMediaReference.uri(forHash:)), open: { onPreview(attachment.id) }
       )
-      .accessibilityLabel(label)
+      .accessibilityLabel(isHeld ? MediaLoadingPlaceholder.title(attachment, retryState, size: previewSize) : label)
       .onDisappear { loadedImage = nil }
       .task(id: Self.loadKey(
         server: dragContext.server,
@@ -308,7 +329,7 @@ struct ToolImageMosaicTile: View {
         hasImage: resolved != nil,
         id: attachment.id,
         maxLongEdge: maxLongEdge
-      )) {
+      ) + (resolved == nil ? "|\(place)" : "")) {
         await dependencies.yield {
           guard attachment.mediaHash != nil || !attachment.data.isEmpty else { return }
           // Shown warm: the mosaic keeps the shape for when the caches are emptied.
@@ -316,12 +337,15 @@ struct ToolImageMosaicTile: View {
             onLoad(MediaReferenceResolver.headerPixelSize(for: attachment) ?? image.size)
             return
           }
-          guard !Task.isCancelled else { return }
+          guard !Task.isCancelled, await MediaReferenceResolver.isTurn(of: attachment, at: place, server: dragContext.server) else { return }
           retryState.beginLoad()
           switch await MediaReferenceResolver.loadImage(
             server: dragContext.server,
             attachment: attachment,
-            maxLongEdge: maxLongEdge
+            maxLongEdge: maxLongEdge,
+            preview: MediaPreviewRequest(isRequested: retryState.isRequested, size: previewSize) { event in
+              Task { @MainActor in retryState.receive(event) }
+            }
           ) {
           case let .success(image):
             guard !Task.isCancelled else { return }
