@@ -346,6 +346,7 @@ struct TranscriptMessageRow: View {
   @Environment(\.displayScale) private var displayScale
 
   private var mayCollapseWhenEmpty: Bool {
+    if case .toolGroupMedia = entry { return true }
     guard case let .single(.assistantMarkdown(_, blocks, _)) = entry else { return false }
     let shown = blocks.filter { if case .pullRequest = $0.kind { false } else { true } }
     return MarkdownBlocksView.mayBeEmpty(shown)
