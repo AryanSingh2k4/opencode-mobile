@@ -76,7 +76,7 @@ extension SessionView {
       still.disablesAnimations = true
       withTransaction(still) {
         attachmentMenu = .closed
-        showsBackgroundWork = false
+        openCapsule = nil
       }
       resetPhotoSheet()
       closeModelPanels()
