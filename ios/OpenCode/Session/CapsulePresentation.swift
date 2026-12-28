@@ -5,12 +5,13 @@ import SwiftUI
 enum CapsuleID: String {
   case backgroundWork = "background-work"
   case goal
+  case sideQuestions = "side-questions"
 }
 
 /// How much the capsules say. They always share one line, so when it's too
 /// short for all their words the longest go first.
 enum CapsuleFit {
-  /// “1 subagent · 2 shells” and “Goal”.
+  /// “1 subagent · 2 shells”, “Goal”, “btw”.
   case full
   /// Background work is “3 background”.
   case short
@@ -95,6 +96,11 @@ struct CapsuleSpaces: View {
           .capsulePlace(.goal, fit: fit)
           .transition(.identity)
       }
+      if !store.sideQuestions.isEmpty {
+        SideQuestionCapsuleSpace()
+          .capsulePlace(.sideQuestions, fit: fit)
+          .transition(.identity)
+      }
     }
   }
 }
@@ -137,6 +143,7 @@ private struct CapsuleLayer: ViewModifier {
             scrim
             BackgroundWorkCapsule(store: store, context: context)
             GoalCapsule(store: store, context: context)
+            SideQuestionCapsule(store: store, context: context)
           }
           .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
         }
