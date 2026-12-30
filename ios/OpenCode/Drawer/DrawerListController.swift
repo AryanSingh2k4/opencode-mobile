@@ -371,7 +371,7 @@ final class DrawerListController: UIViewController, UICollectionViewDelegate {
         catchUpMounted: mounted.catchUp, whatsNewMounted: mounted.whatsNew
       )
       let animateShortcuts = inputs.isDrawerVisible && !revealing && !model.isHydrating
-      return (model, model.shortcutInputs(isSettingsShown: state.isSettingsShown, isDrawerVisible: animateShortcuts))
+      return (model, model.shortcutInputs(isSettingsShown: state.isSettingsShown, isDrawerVisible: inputs.isDrawerVisible, allowsAnimation: animateShortcuts))
     } onChange: { [weak self] in self?.changed(.store) }
 
     // Sync shortcut slots before applying the snapshot so Catch Up and What's
@@ -424,12 +424,20 @@ final class DrawerListController: UIViewController, UICollectionViewDelegate {
   private func configureDataSource() {
     let sessionRegistration = UICollectionView.CellRegistration<DrawerListSessionCell, String> { [weak self] cell, _, id in
       guard let self, let row = self.model.rows[id] else { return }
-      cell.configure(row, actions: self.rowActions(for: row), pinDrag: self.pinDrag, iconClient: self.iconClient, animated: self.allowsCellAnimation)
+      cell.configure(row, actions: self.rowActions(for: row), pinDrag: row.supportsPinDrag ? self.pinDrag : nil, iconClient: self.iconClient, animated: self.allowsCellAnimation)
       cell.applyReveal(offset: self.revealOffset, progress: self.revealProgress)
     }
-    let headerRegistration = UICollectionView.CellRegistration<DrawerListHeaderCell, DrawerSectionHeaderKind> { [weak self] cell, _, kind in
+    let headerRegistration = UICollectionView.CellRegistration<DrawerListHeaderCell, String> { [weak self] cell, _, id in
       guard let self else { return }
-      cell.configure(kind: kind, style: self.model.style)
+      if let header = self.model.headers[id] {
+        cell.configure(
+          header, style: self.model.style,
+          reducedMotion: self.inputs.reducedMotion, increasedContrast: self.inputs.increasedContrast,
+          iconClient: self.iconClient, actions: self.headerActions(for: header, store: self.store)
+        )
+      } else {
+        cell.configure(kind: id == SidebarSectionID.pinned ? .pinned : .recents, style: self.model.style)
+      }
     }
     let ghostRegistration = UICollectionView.CellRegistration<DrawerListGhostCell, Int> { [weak self] cell, _, index in
       guard let self else { return }
@@ -443,13 +451,16 @@ final class DrawerListController: UIViewController, UICollectionViewDelegate {
     dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { collectionView, indexPath, item in
       switch item {
       case let .session(id):
-        collectionView.dequeueConfiguredReusableCell(using: sessionRegistration, for: indexPath, item: id)
+        return collectionView.dequeueConfiguredReusableCell(using: sessionRegistration, for: indexPath, item: id)
       case let .header(kind):
-        collectionView.dequeueConfiguredReusableCell(using: headerRegistration, for: indexPath, item: kind)
+        let id = kind == .pinned ? SidebarSectionID.pinned : SidebarSectionID.main
+        return collectionView.dequeueConfiguredReusableCell(using: headerRegistration, for: indexPath, item: id)
+      case let .groupHeader(id):
+        return collectionView.dequeueConfiguredReusableCell(using: headerRegistration, for: indexPath, item: id)
       case let .ghost(index):
-        collectionView.dequeueConfiguredReusableCell(using: ghostRegistration, for: indexPath, item: index)
-      case .catchUp, .whatsNew, .deletionError, .empty, .footer, .archived, .serverNote:
-        collectionView.dequeueConfiguredReusableCell(using: hostedRegistration, for: indexPath, item: item)
+        return collectionView.dequeueConfiguredReusableCell(using: ghostRegistration, for: indexPath, item: index)
+      case .home, .catchUp, .whatsNew, .deletionError, .empty, .footer, .archived, .serverNote:
+        return collectionView.dequeueConfiguredReusableCell(using: hostedRegistration, for: indexPath, item: item)
       }
     }
   }
@@ -476,6 +487,10 @@ final class DrawerListController: UIViewController, UICollectionViewDelegate {
       )
     }
     switch item {
+    case .home:
+      return UIHostingConfiguration {
+        DrawerListHomeRow(style: style) { _ = store.send(.sidebar(.homeShown(true))) }
+      }.margins(.all, 0)
     case .catchUp:
       return UIHostingConfiguration { shortcut(.catchUp) }.margins(.all, 0)
     case .whatsNew:
@@ -498,7 +513,7 @@ final class DrawerListController: UIViewController, UICollectionViewDelegate {
       return UIHostingConfiguration {
         DrawerServerNoteRow(note: note, style: style) { _ = store.send(.serverSwitchNoteActionTapped) }
       }.margins(.all, 0)
-    case .header, .session, .ghost:
+    case .header, .groupHeader, .session, .ghost:
       return UIListContentConfiguration.cell()
     }
   }
@@ -507,7 +522,7 @@ final class DrawerListController: UIViewController, UICollectionViewDelegate {
     let store = store
     let id = row.session.id
     let session = row.session
-    let isPinned = row.isPinnedSection
+    let isPinned = row.isPinned || row.isPinnedSection
     let unread = row.unread
     return DrawerListRowActions(
       select: { [weak self] in self?.actions.select(id) },
@@ -519,6 +534,13 @@ final class DrawerListController: UIViewController, UICollectionViewDelegate {
       rename: { store.send(.renameSessionTapped(id)) },
       toggleRead: { store.send(unread ? .markRead(id) : .markUnread(id)) },
       unhide: { store.send(.unhideSession(id)) },
+      hide: { choice in
+        if let choice {
+          store.send(.sidebar(.hideSession(sessionID: id, choice: choice)))
+        } else {
+          store.send(.sidebar(.hidePromptShown(sessionID: id)))
+        }
+      },
       archive: { store.send(.inboxSidebar(.archiveTapped(sessionID: id, title: session.title))) },
       delete: { store.send(.deleteSessionTapped(id)) },
       movePinUp: { store.send(.movePinUp(id)) },
@@ -626,9 +648,14 @@ final class DrawerListController: UIViewController, UICollectionViewDelegate {
       for (id, row) in next.rows where previous.rows[id] != nil && previous.rows[id] != row {
         reconfigure.append(.session(id))
       }
-      if styleChanged || previous.headerFollows != next.headerFollows {
-        reconfigure += [.header(.pinned), .header(.recents)]
+      if styleChanged || previous.headerFollows != next.headerFollows || previous.headers != next.headers {
+        for (id, header) in next.headers where styleChanged || previous.headers[id] != header || previous.headerFollows != next.headerFollows {
+          if id == SidebarSectionID.pinned { reconfigure.append(.header(.pinned)) }
+          else if id == SidebarSectionID.main { reconfigure.append(.header(.recents)) }
+          else { reconfigure.append(.groupHeader(id)) }
+        }
       }
+      if styleChanged { reconfigure.append(.home) }
       if styleChanged || previous.shortcuts != next.shortcuts || previous.reducedMotion != next.reducedMotion {
         reconfigure += [.catchUp, .whatsNew]
       }
@@ -689,12 +716,12 @@ final class DrawerListController: UIViewController, UICollectionViewDelegate {
       }
     case .none:
       let anchor = (hasApplied && structural && !switchedServer && previous.search == next.search)
-        ? scrollAnchor() : nil
+        ? captureScrollAnchor(dataSource: dataSource) : nil
       dataSource.apply(snapshot, animatingDifferences: false)
       if switchedServer {
         collectionView.contentOffset.y = -collectionView.contentInset.top
       } else if let anchor {
-        restoreScrollAnchor(anchor)
+        applyScrollAnchor(anchor, dataSource: dataSource)
       }
     }
     hasApplied = true
@@ -702,29 +729,7 @@ final class DrawerListController: UIViewController, UICollectionViewDelegate {
     if next.footer == .loading { loadMoreIfFooterVisible() }
   }
 
-  private func scrollAnchor() -> (item: DrawerListItem, viewportY: CGFloat)? {
-    let topInset = collectionView.contentInset.top
-    guard collectionView.contentOffset.y > -topInset + 0.5 else { return nil }
-    let visible = collectionView.indexPathsForVisibleItems.sorted()
-    for path in visible {
-      guard let item = dataSource.itemIdentifier(for: path),
-            let attrs = collectionView.layoutAttributesForItem(at: path) else { continue }
-      return (item, attrs.frame.minY - collectionView.contentOffset.y)
-    }
-    return nil
-  }
 
-  private func restoreScrollAnchor(_ anchor: (item: DrawerListItem, viewportY: CGFloat)) {
-    guard !isUpdatingFocus, let path = dataSource.indexPath(for: anchor.item) else { return }
-    collectionView.layoutIfNeeded()
-    guard let attrs = collectionView.layoutAttributesForItem(at: path) else { return }
-    let minOffset = -collectionView.contentInset.top
-    let maxOffset = max(minOffset, collectionView.contentSize.height - collectionView.bounds.height + collectionView.contentInset.bottom)
-    let target = min(max(attrs.frame.minY - anchor.viewportY, minOffset), maxOffset)
-    if abs(target - collectionView.contentOffset.y) > 0.5 {
-      collectionView.contentOffset.y = target
-    }
-  }
 
   /// Asks for the next page while the footer is on screen, after this pass.
   private func loadMoreIfFooterVisible() {
@@ -886,13 +891,17 @@ final class DrawerListController: UIViewController, UICollectionViewDelegate {
   /// in the same pass.
   private func beginPinDrag(_ id: String, dragSession: any UIDragSession, source: UIView?) {
     let state = store.state
-    let (pinned, recents) = state.drawerSessions
-    let pinnedIDs = pinned.map(\.id)
-    let recentIDs = recents.map(\.id)
+    guard state.supportsPinDrag(serverCount: inputs.serverCount), !state.isHidden(id) else { return }
+    let pinnedIDs = (model.sections[.pinned] ?? []).compactMap { if case let .session(sid) = $0 { sid } else { nil } }
+    let recentIDs = (model.sections[.recents] ?? []).compactMap { item -> String? in
+      guard case let .session(sid) = item, model.rows[sid]?.hidden == false else { return nil }
+      return sid
+    }
     let pinnedSet = Set(pinnedIDs)
-    let unpinnedOrder = state.visibleSessions
-      .filter { $0.id == id || !pinnedSet.contains($0.id) }
-      .sorted { $0.updatedAt > $1.updatedAt }
+    let unpinnedOrder = (pinnedIDs + recentIDs)
+      .filter { $0 == id || !pinnedSet.contains($0) }
+      .compactMap { model.rows[$0]?.session }
+      .sorted(by: SidebarProjection.compareRecent)
       .map(\.id)
     let store = store
     pinDrag.beginDrag(
@@ -901,7 +910,7 @@ final class DrawerListController: UIViewController, UICollectionViewDelegate {
       pinnedIDs: pinnedIDs,
       recentIDs: recentIDs,
       unpinnedRecentsIndex: unpinnedOrder.firstIndex(of: id) ?? 0,
-      showsShortcuts: state.search.isEmpty && (mounted.catchUp || mounted.whatsNew),
+      showsShortcuts: state.search.isEmpty && (model.showsHome || mounted.catchUp || mounted.whatsNew),
       reducedMotion: inputs.reducedMotion,
       dragSession: dragSession,
       sourceView: source,

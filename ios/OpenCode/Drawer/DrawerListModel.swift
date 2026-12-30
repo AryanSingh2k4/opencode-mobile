@@ -8,10 +8,12 @@ nonisolated enum DrawerListSection: Hashable, Sendable {
 }
 
 nonisolated enum DrawerListItem: Hashable, Sendable {
+  case home
   case catchUp
   case whatsNew
   case deletionError
   case header(DrawerSectionHeaderKind)
+  case groupHeader(String)
   case session(String)
   case empty
   /// Under the last row while more sessions can be read (`DrawerListFooter`).
@@ -63,11 +65,24 @@ nonisolated struct DrawerListStructure: Equatable, Sendable {
 struct DrawerListRow: Equatable {
   var session: OpenCodeSession
   var isPinnedSection: Bool
+  /// Actual pin membership (stays true when a pinned row is shown in Hidden).
+  var isPinned = false
+  /// Whether flat, uniform-stride drag-to-pin is active for this row.
+  var supportsPinDrag = true
   var selected: Bool
   var indicator: HomeFeature.State.Indicator
   var muted: Bool
-  /// Hidden from the list; it shows only in search results.
+  /// Locally hidden session (shown in the bottom Hidden section or search).
   var hidden = false
+  var hiddenNote: String? = nil
+  var underProject = false
+  var rail: DrawerRailSegment = .none
+  var subtitleServer: String? = nil
+  var subtitleProject: String? = nil
+  var age = ""
+  var showsTime = false
+  var inlineActions = SidebarRowActions()
+  var canHide = true
   var unread: Bool
   var isLifted: Bool
   var time: String
@@ -85,6 +100,7 @@ struct DrawerListRow: Equatable {
     let status = switch indicator {
     case .attention: "Needs your input"
     case .running: "Working"
+    case .failed: "Failed"
     case .unread: "Unread"
     case .none: ""
     }
@@ -156,7 +172,9 @@ struct DrawerListShortcuts: Equatable {
 struct DrawerListModel: Equatable {
   var sections: [DrawerListSection: [DrawerListItem]] = [:]
   var rows: [String: DrawerListRow] = [:]
+  var headers: [String: DrawerListHeader] = [:]
   var headerFollows: [DrawerSectionHeaderKind: Bool] = [:]
+  var showsHome = false
   var shortcuts = DrawerListShortcuts()
   /// A failed Delete or Archive, above the sections.
   var deletionError: String?
@@ -201,6 +219,8 @@ struct DrawerListInputs: Equatable {
   var catchUpFocusRequests = 0
   /// Server Flow: the server the drawer shows, which may still be connecting.
   var serverSwap: ServerSwapTarget?
+  /// Number of saved servers; `Show > Server` only renders when 2+.
+  var serverCount = 1
 }
 
 /// What the list does that only `HomeView` can: its navigation and menus.
@@ -269,7 +289,9 @@ extension DrawerListModel {
     model.reducedMotion = inputs.reducedMotion
     model.search = state.search
     model.serverID = state.server.persistenceID
-    model.isHydrating = !state.hasConnected || state.noticeReadiness != .settled
+    // Bounded to the first live snapshot so a failed or slow attention read
+    // cannot leave hydration pinned on and suppress later animations.
+    model.isHydrating = !state.hasConnected || state.noticeReadiness == .unsettled
     model.deletionError = state.deletionError ?? state.inboxSidebarStatus.archiveError
     if let swap = inputs.serverSwap {
       model.serverID = swap.id
@@ -291,7 +313,7 @@ extension DrawerListModel {
     if state.catchUpState.justFinished, catchUpCount == 0 {
       shortcuts.catchUpFinish = state.catchUpState.finishes
     }
-    shortcuts.canMarkAllRead = catchUpSessions.contains { status.indicator(for: $0) == .unread }
+    shortcuts.canMarkAllRead = catchUpSessions.contains { status.indicator(for: $0).isUnreadLike }
     shortcuts.showsWhatsNew = showsWhatsNew
     if state.search.isEmpty {
       shortcuts.catchUpMounted = catchUpMounted
@@ -300,34 +322,50 @@ extension DrawerListModel {
     model.shortcuts = shortcuts
     let showsShortcuts = shortcuts.catchUpMounted || shortcuts.whatsNewMounted
 
+    model.showsHome = state.search.isEmpty
+    let hasLeadingShortcuts = model.showsHome || showsShortcuts
     var top: [DrawerListItem] = []
     if model.serverNote != nil, state.search.isEmpty { top.append(.serverNote) }
+    if model.showsHome { top.append(.home) }
     if shortcuts.catchUpMounted { top.append(.catchUp) }
     if shortcuts.whatsNewMounted { top.append(.whatsNew) }
     if model.deletionError != nil { top.append(.deletionError) }
 
-    // Once per build, not per row: the sessions, the projects by ID and
-    // folder, and today.
-    let (pinned, recents) = state.drawerSessions
-    let projects = OpenCodeProject.Lookup(state.projects)
-    let day = DrawerTimestamp.Day(now: .now)
-    let hiddenIDs = state.hiddenSessionIDs
-    func row(_ session: OpenCodeSession, pinned: Bool) -> DrawerListRow {
-      // Every row has a project: a session in the home folder or at the
-      // server's root gets one derived from its directory, so its tile is
-      // stable from the first frame.
-      let project = projects.resolved(for: session)
-      return DrawerListRow(
+    let now = Date.now
+    let day = DrawerTimestamp.Day(now: now)
+    let projection = state.sidebarProjection(
+      selectedSessionID: inputs.selectedSessionID,
+      serverCount: inputs.serverCount,
+      hasLeadingShortcuts: hasLeadingShortcuts,
+      status: status,
+      now: now
+    )
+    let allowsPinDrag = state.supportsPinDrag(serverCount: inputs.serverCount)
+    model.headers = projection.headers
+    for meta in projection.rows {
+      let session = meta.session
+      model.rows[session.id] = DrawerListRow(
         session: session,
-        isPinnedSection: pinned,
+        isPinnedSection: meta.isPinnedSection,
+        isPinned: meta.isPinned,
+        supportsPinDrag: allowsPinDrag && !meta.isHidden,
         selected: inputs.selectedSessionID == session.id,
         indicator: status.indicator(for: session),
         muted: status.isMuted(session.id),
-        hidden: !hiddenIDs.isEmpty && hiddenIDs.contains(session.id),
+        hidden: meta.isHidden,
+        hiddenNote: meta.hiddenNote,
+        underProject: meta.underProject,
+        rail: meta.rail,
+        subtitleServer: meta.subtitleServer,
+        subtitleProject: meta.subtitleProject,
+        age: meta.age,
+        showsTime: meta.showsTime,
+        inlineActions: meta.inlineActions,
+        canHide: meta.canHide,
         unread: status.isUnread(session),
         isLifted: liftedID == session.id,
         time: day.text(for: session.updatedAt),
-        project: project,
+        project: meta.tileProject,
         server: state.server,
         reducedMotion: inputs.reducedMotion,
         increasedContrast: inputs.increasedContrast,
@@ -335,27 +373,24 @@ extension DrawerListModel {
       )
     }
 
-    func header(_ kind: DrawerSectionHeaderKind, follows: Bool) -> [DrawerListItem] {
-      model.headerFollows[kind] = follows
-      return style.sectionBreak == .header || follows ? [.header(kind)] : []
-    }
-
-    var pinnedItems: [DrawerListItem] = []
-    if !pinned.isEmpty {
-      pinnedItems = header(.pinned, follows: showsShortcuts)
-      for session in pinned {
-        model.rows[session.id] = row(session, pinned: true)
-        pinnedItems.append(.session(session.id))
+    var pinnedItems = projection.pinnedItems
+    if !pinnedItems.isEmpty {
+      model.headerFollows[.pinned] = hasLeadingShortcuts
+      if style.sectionBreak != .header, !hasLeadingShortcuts {
+        pinnedItems.removeAll { $0 == .header(.pinned) }
       }
     }
-    var recentItems: [DrawerListItem] = []
-    if !recents.isEmpty {
-      recentItems = header(.recents, follows: !pinned.isEmpty || showsShortcuts)
-      for session in recents where model.rows[session.id] == nil {
-        model.rows[session.id] = row(session, pinned: false)
-        recentItems.append(.session(session.id))
+    var recentItems = projection.bodyItems
+    if recentItems.contains(.header(.recents)) {
+      let follows = !pinnedItems.isEmpty || hasLeadingShortcuts
+      model.headerFollows[.recents] = follows
+      if style.sectionBreak != .header, !follows, model.headers[SidebarSectionID.main]?.showsOptionsButton != true {
+        recentItems.removeAll { $0 == .header(.recents) }
       }
-    } else if pinned.isEmpty && (!state.search.isEmpty || state.hasConnected || state.snapshotLoaded) && state.drawerListFooter == nil {
+    }
+    if pinnedItems.isEmpty && recentItems.isEmpty
+      && (!state.search.isEmpty || state.hasConnected || state.snapshotLoaded)
+      && state.drawerListFooter == nil {
       recentItems = [.empty]
     }
     if let footer = state.drawerListFooter {
@@ -380,28 +415,34 @@ extension DrawerListModel {
     shortcuts.whatsNewMounted = whatsNew
     var top: [DrawerListItem] = []
     if serverNote != nil { top.append(.serverNote) }
+    if showsHome { top.append(.home) }
     if catchUp { top.append(.catchUp) }
     if whatsNew { top.append(.whatsNew) }
     if deletionError != nil { top.append(.deletionError) }
     sections[.top] = top
-    let showsShortcuts = catchUp || whatsNew
+    let showsShortcuts = showsHome || catchUp || whatsNew
     let pinnedRows = (sections[.pinned] ?? []).filter { $0 != .header(.pinned) }
     if !pinnedRows.isEmpty {
       headerFollows[.pinned] = showsShortcuts
       let head: [DrawerListItem] = style.sectionBreak == .header || showsShortcuts ? [.header(.pinned)] : []
       sections[.pinned] = head + pinnedRows
     }
-    let recentRows = (sections[.recents] ?? []).filter { $0 != .header(.recents) }
-    if recentRows.contains(where: \.isSession) {
-      let follows = !pinnedRows.isEmpty || showsShortcuts
-      headerFollows[.recents] = follows
-      let head: [DrawerListItem] = style.sectionBreak == .header || follows ? [.header(.recents)] : []
-      sections[.recents] = head + recentRows
+    let currentRecents = sections[.recents] ?? []
+    let hasGroupHeaders = currentRecents.contains { if case .groupHeader = $0 { return true }; return false }
+    if !hasGroupHeaders {
+      let recentRows = currentRecents.filter { $0 != .header(.recents) }
+      if recentRows.contains(where: \.isSession) {
+        let follows = !pinnedRows.isEmpty || showsShortcuts
+        headerFollows[.recents] = follows
+        let keepsOptions = headers[SidebarSectionID.main]?.showsOptionsButton == true
+        let head: [DrawerListItem] = style.sectionBreak == .header || follows || keepsOptions ? [.header(.recents)] : []
+        sections[.recents] = head + recentRows
+      }
     }
   }
 
   /// The inputs `DrawerShortcutMotion.sync` takes, derived from the built model.
-  func shortcutInputs(isSettingsShown: Bool, isDrawerVisible: Bool) -> DrawerShortcutInputs {
+  func shortcutInputs(isSettingsShown: Bool, isDrawerVisible: Bool, allowsAnimation: Bool = true) -> DrawerShortcutInputs {
     DrawerShortcutInputs(
       showsCatchUp: shortcuts.showsCatchUp,
       catchUpCount: shortcuts.catchUpCount,
@@ -412,6 +453,7 @@ extension DrawerListModel {
       serverID: serverID,
       isSettingsShown: isSettingsShown,
       isDrawerVisible: isDrawerVisible,
+      allowsAnimation: allowsAnimation,
       reducedMotion: reducedMotion
     )
   }
