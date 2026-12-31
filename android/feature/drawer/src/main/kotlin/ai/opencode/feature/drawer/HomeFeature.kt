@@ -5,6 +5,7 @@ import ai.opencode.core.dependencies.DateClient
 import ai.opencode.core.dependencies.DependencyKey
 import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.sharing.NewSessionStart
+import ai.opencode.core.sharing.SessionListGrouping
 import ai.opencode.core.sharing.SharedKeys
 import ai.opencode.core.sharing.OpenAtLaunch
 import ai.opencode.feature.transcript.SessionSeenWatermarks
@@ -135,13 +136,6 @@ class HomeFeature : Reducer<HomeFeature.State, HomeFeature.Action> {
         val runChangesDuringRefresh: Map<String, Boolean> = emptyMap(),
         /** Mirror of `SharedKeys.pinnedSessionKeys`. */
         val pinnedSessionKeys: List<String> = emptyList(),
-        /** Mirror of `SharedKeys.openSessionKeys`. */
-        val openSessionKeys: List<String> = emptyList(),
-        /** Session List Options: the one project the drawer lists, after its Show All. */
-        val drawerProject: OpenCodeProject? = null,
-        /** The other saved server [drawerProject] belongs to; null for this server's. */
-        val drawerProjectServer: OpenCodeServer? = null,
-        val otherServerReads: Map<String, Instant> = emptyMap(),
         /** Mirror of `SharedKeys.lastViewedSessionIDs`. */
         val lastViewedSessionIDs: Map<String, String> = emptyMap(),
         /** Mirror of `SharedKeys.sessionReadDates`. */
@@ -576,7 +570,6 @@ class HomeFeature : Reducer<HomeFeature.State, HomeFeature.Action> {
                     defaultDirectory = snapshot.defaultDirectory,
                     sessionPages = SessionPages(older = SessionPageCursor(next = snapshot.nextCursor)),
                     pinnedSessionKeys = shared(SharedKeys.pinnedSessionKeys).value,
-                    openSessionKeys = shared(SharedKeys.openSessionKeys).value,
                     lastViewedSessionIDs = shared(SharedKeys.lastViewedSessionIDs).value,
                     sessionReadDates = shared(SharedKeys.sessionReadDates).value,
                     sessionSeenWatermarks = shared(SharedKeys.sessionSeenWatermarks).value,
@@ -634,8 +627,6 @@ class HomeFeature : Reducer<HomeFeature.State, HomeFeature.Action> {
     sealed interface DelegateAction {
         /** Connects to another saved server. */
         data class ServerSwitchTapped(val server: OpenCodeServer) : DelegateAction
-        /** Session List Options: a session of another saved server, which opens once that server connects. */
-        data class SessionOnServerTapped(val server: OpenCodeServer, val sessionID: String) : DelegateAction
         /** Renames a saved server in place, without reconnecting (Home also takes the name). */
         data class ServerRenamed(val server: OpenCodeServer, val name: String) : DelegateAction
         /** Opens a saved server's address, credentials and headers for editing. */
@@ -706,12 +697,11 @@ class HomeFeature : Reducer<HomeFeature.State, HomeFeature.Action> {
         /** The unsent outbox changed: the list's unsent sessions are read again. */
         data object UnsentDraftsChanged : Action
         data class TogglePin(val sessionID: String) : Action
-        /** Session List Options: the close button of a row in Open. */
-        data class OpenSessionClosed(val sessionID: String, val server: OpenCodeServer) : Action
-        /** Session List Options: a project's Show All, or back to every project (null). */
-        data class DrawerProjectChanged(val project: OpenCodeProject?, val server: OpenCodeServer? = null) : Action
-        /** Session List Options: another saved server's sessions, read for the list. */
-        data class OtherServerSnapshotLoaded(val server: OpenCodeServer, val snapshot: OpenCodeHomeSnapshot) : Action
+        data class SessionListGroupingChanged(val grouping: SessionListGrouping) : Action
+        data class SessionListShowsTimeChanged(val on: Boolean) : Action
+        data class SessionListShowsProjectChanged(val on: Boolean) : Action
+        data class SessionListShowsCountChanged(val on: Boolean) : Action
+        data class SessionListSectionToggled(val sectionID: String) : Action
         /** Session List Options: + on a project's header. */
         data class NewSessionInProjectTapped(val directory: String) : Action
         data class ToggleMute(val sessionID: String) : Action
@@ -804,7 +794,6 @@ class HomeFeature : Reducer<HomeFeature.State, HomeFeature.Action> {
     /** Cancellation identities, shared with `HomeConnectionFeature`. */
     sealed interface CancelID {
         data object Events : CancelID
-        data object OtherServers : CancelID
         data object Refresh : CancelID
         data object ActiveAncestry : CancelID
         data object Attention : CancelID
@@ -867,8 +856,6 @@ class HomeFeature : Reducer<HomeFeature.State, HomeFeature.Action> {
 
         /** How many uncached rows to warm after each snapshot. */
         const val prefetchCount = 3
-        /** Session List Options: how long another server's sessions stay unread again. */
-        const val otherServersFreshSeconds = 30L
 
         /** Bounds the in-memory transcripts. */
         const val transcriptMemoryLimit = 8
