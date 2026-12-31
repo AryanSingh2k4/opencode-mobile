@@ -543,7 +543,9 @@ struct WhatsNewTests {
       for stale in [
         "Advanced settings", "Settings → Advanced", "Settings › Advanced", "Settings → Diagnostics",
         "Settings → Change", "Phone Reports", "Voice Mode", "Messages theme", "Rendering Theme",
-        "Transcript Rhythm",
+        "Transcript Rhythm", "New Plus Menu", "Image Link Previews", "Open Links from Calls",
+        "Audio in Calls", "Call Tray", "Call Style", "UIKit Drawer",
+        "Settings › Experimental › Drawer and tap Show Welcome",
       ] {
         #expect(!text.contains(stale), "\(entry.id) names \(stale), which no longer exists")
       }
@@ -597,7 +599,11 @@ struct WhatsNewDotSymbolTests {
     defer { window.isHidden = true; window.rootViewController = nil }
     #expect(await eventually { WhatsNewDotSymbol.labDraws.unlit > 0 && WhatsNewDotSymbol.labDraws.lit > 0 })
     let start = WhatsNewDotSymbol.labDraws
-    try await Task.sleep(for: .seconds(1))
+    // Wait on wall clock rather than a fixed 1 s sleep so utility-QoS timer
+    // coalescing on busy CI workers cannot fail the sweep before 10 ticks land.
+    await eventually(timeout: .seconds(5), wallClock: true) {
+      WhatsNewDotSymbol.labDraws.lit - start.lit >= 10
+    }
     let end = WhatsNewDotSymbol.labDraws
     print("PERF_WHATS_NEW_DOTS lit=\(end.lit - start.lit) unlit=\(end.unlit - start.unlit)")
     #expect(end.lit - start.lit >= 10, "The sweep keeps moving")
@@ -764,12 +770,10 @@ struct WhatsNewTryItTests {
       var state = AppFeature.State()
       state.home = home()
       state.home?.whatsNew.wasViewed = true
-      let reducer = WhatsNewAcrossHomes(base: Reduce<AppFeature.State, AppFeature.Action> { state, _ in
-        state.home = HomeFeature.State(server: other, snapshot: .init(projects: [], sessions: [], activeSessionIDs: []))
-        state.home?.isSettingsShown = keepsSettings
-        return .none
-      })
-      _ = reducer.reduce(into: &state, action: .task)
+      let before = state.home?.whatsNew
+      state.home = HomeFeature.State(server: other, snapshot: .init(projects: [], sessions: [], activeSessionIDs: []))
+      state.home?.isSettingsShown = keepsSettings
+      WhatsNewAcrossHomes.reconcile(before: before, into: &state, action: .task)
       return state
     }
 

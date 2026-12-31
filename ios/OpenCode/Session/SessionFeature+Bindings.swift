@@ -28,11 +28,20 @@ extension SessionFeature {
       return .run { _ in await pasteboard.setString(text) }
 
     case let .quoteTextTapped(text):
-      guard let quoted = MarkdownQuote.blockquote(from: text) else { return .none }
-      let base = state.hasLiveDictation ? state.composerWithoutDictation.text : state.draft
-      state.setTyped(MarkdownQuote.append(quoted, to: base))
-      if state.isAnsweringRequest { state.applyBarEdit() } else { state.clearEditedUndoDraft() }
-      state.composerFocusRequest += 1
+      if state.isAnsweringRequest {
+        guard let quoted = MarkdownQuote.blockquote(from: text) else { return .none }
+        let base = state.hasLiveDictation ? state.composerWithoutDictation.text : state.draft
+        state.setTyped(MarkdownQuote.append(quoted, to: base))
+        state.applyBarEdit()
+        state.composerFocusRequest += 1
+        haptics.play(.tap)
+        return .none
+      }
+      guard let cleaned = ComposerQuote.cleaned(text) else { return .none }
+      let quote = ComposerQuote(id: uuid().uuidString, text: cleaned)
+      state.pendingQuotes.append(quote)
+      state.undoSnapshot = nil
+      state.quoteCommentRequest = quote.id
       haptics.play(.tap)
       return .none
 
@@ -112,6 +121,16 @@ extension SessionFeature {
 
     case let .modelApplied(sessionID, model):
       state.modelApplied(model, sessionID: sessionID)
+      return .none
+
+    case let .voice(.presented(.delegate(.agentApplied(sessionID, agent)))):
+      state.agentApplied(agent, sessionID: sessionID)
+      return .none
+
+    case let .voice(.presented(.delegate(.agentWaiting(sessionID, agent)))):
+      if state.agentSelection.sessionAgents[sessionID] != agent {
+        state.agentSelection.$sessionAgents.withLock { $0[sessionID] = agent }
+      }
       return .none
 
     case let .voice(.presented(.delegate(.pickWaiting(sessionID, model)))):
@@ -201,8 +220,9 @@ extension SessionFeature {
          .projectButtonTapped, .projectPicked,
          .draftProjectTapped, .starterPromptTapped, .familyPicked, .subagentTapped, .familyRefreshRequested, .familyResponse, .sessionSnapshotUpdated,
          .familyRunStateChanged, .activeSessionsRead, .familySessionRenamed, .familySessionDeleted, .shellsResponse,
-         .shellStarted, .shellEnded, .jobsResponse, .jobUpdated, .stopScriptTapped, .stopSubagentTapped, .stopFinished, .shellOutputTapped, .shellOutput, .backgroundHintElapsed,
-         .moveToBackgroundTapped, .moveToBackgroundFinished, .autoBackgroundClaimLapsed, .composerAttachments,
+         .shellStarted, .shellEnded, .jobsResponse, .jobUpdated, .stopScriptTapped, .stopSubagentTapped, .stopFinished, .shellOutputTapped, .shellOutput,
+         .goalChanged, .goalCommandTapped, .goalCommandFinished, .sideQuestion,
+         .moveToBackgroundFinished, .autoBackgroundClaimLapsed, .composerAttachments,
          .failedSendRetryTapped, .failedSendEditTapped, .failedSendDeleteTapped,
          .failedSendMoveTapped, .missingFolderMoved, .missingFolderMoveFailed, .sessionMoved,
          .runErrorActionTapped, .lastMessageUndone, .revertToHereTapped,
@@ -292,6 +312,7 @@ extension SessionFeature {
   /// the user typed. Return's newline alone is a send, not a new answer.
   private func draftEdited(_ state: inout State) -> Effect<Action> {
     if !state.isOnlyReturn(state.draft) { state.applyBarEdit() }
+    if state.dictationError != nil { state.dictationError = nil }
     state.clearEditedUndoDraft()
     return .merge(
       stopDictation(&state),

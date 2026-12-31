@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">Rādīt priekšskatījumu</string>
     <string name="media_file_show_source_description">Rādīt pirmkodu</string>
+    <string name="media_file_markdown_too_large">Tiek rādīts pirmkods — šis fails ir pārāk liels vai sarežģīts priekšskatījumam</string>
     <string name="media_file_unwrap_lines_description">Nelauzt rindas</string>
     <string name="media_file_wrap_lines_description">Lauzt rindas</string>
     <string name="media_file_start_pip_description">Ieslēgt attēlu attēlā</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">Notiek lejupielāde kopīgošanai</string>
     <string name="media_file_confirm_large_message">Faila lielums ir %1$s. Lejupielādēt to, lai skatītu šajā ierīcē?</string>
     <string name="media_file_download">Lejupielādēt</string>
+    <string name="media_file_save_to_downloads">Saglabāt lejupielādēs</string>
+    <string name="media_file_saved_to_downloads">Saglabāts lejupielādēs</string>
+    <string name="media_file_save_failed">Neizdevās saglabāt failu lejupielādēs.</string>
     <string name="media_file_open_in_another_app">Atvērt citā lietotnē</string>
     <string name="media_file_no_app_message">Neviena lietotne šajā ierīcē nevar atvērt šo failu. Kopīgo to, lai saglabātu vai nosūtītu citur.</string>
     <string name="media_file_pdf_page_description">Lapa %1$d no %2$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">Serveris nosūtīja negaidītu atbildi.</string>
     <string name="media_file_error_over_limit">Fails pārsniedz lejupielādes izmēra limitu.</string>
     <string name="media_file_error_size_unknown">Serveris nenorādīja pielikuma izmēru.</string>
+    <string name="media_file_error_cancelled">Lejupielāde tika atcelta.</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">Lejupielādes</string>
     <string name="media_file_downloading">Notiek lejupielāde…</string>
     <string name="media_file_downloading_size">Lejupielādē %1$s</string>
     <string name="media_file_downloading_progress">Lejupielādē %1$s no %2$s</string>
@@ -104,6 +110,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">Atvērt %1$s</string>
+    <string name="media_inline_audio_error">Neizdevās atskaņot audio</string>
+    <string name="media_inline_audio_format">Audio</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">Atpakaļ uz sesiju</string>

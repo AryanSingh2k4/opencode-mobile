@@ -262,6 +262,11 @@ class RequestReviewTests {
         )
         assertEquals("context7", RequestDockAnswer.origin(mcpForm, currentSessionID = session.id, familySessions = family))
         assertNull(RequestDockAnswer.origin(plainGlobal, currentSessionID = session.id, familySessions = family))
+        assertNull(RequestDockAnswer.message(mcpForm.fields[0], mcpForm))
+        val guarded = decodeForm(
+            """{"id":"frm_ssh","sessionID":"global","title":"ssh-mcp is requesting input","metadata":{"kind":"mcp-elicitation","server":"ssh-mcp","message":"Confirm command:\n\nrm -rf build"},"fields":[{"key":"confirm","type":"boolean","title":"Approve this command?"}]}""",
+        )
+        assertEquals("Confirm command:\n\nrm -rf build", RequestDockAnswer.message(guarded.fields[0], guarded))
 
         val initial = h.dockState().updateRequestDock {
             it.copy(
@@ -506,6 +511,29 @@ class RequestReviewTests {
         store.receive(Action.PendingRequestsResponse(session.id, Result.success(empty)))
         assertEquals(2, attempts.value)
         store.finish()
+    }
+
+    @Test fun reply401WhileHealthySaysServerRefusedReply() = sessionTest { h ->
+        val shell = shell
+        for (healthy in listOf(true, false)) {
+            val store = h.store(
+                h.shellDockState().copy(streamIsHealthy = healthy),
+                h.client {
+                    copy(
+                        replyPermission = { _, _, _, _, _ ->
+                            throw OpenCodeClientError(message = "The server rejected these credentials.", statusCode = 401)
+                        },
+                        familyPendingRequests = { _, _, _ -> OpenCodePendingRequests(permissions = listOf(shell), forms = emptyList()) },
+                    )
+                },
+            )
+            store.exhaustive = false
+            store.send(Action.permissionReplyTapped(shell.id, OpenCodePermissionReply.Once))
+            store.receive({ it is Action.RequestDock && it.action is RequestDockFeature.Action.ResponseFinished }, "requestResponseFinished")
+            val expected = if (healthy) "The server refused this reply" else "The server rejected these credentials."
+            assertEquals(expected, store.state.requestErrors[shell.id])
+            assertEquals(RequestDockFeature.State.RequestFailure.Reply, store.state.requestDock.requestFailures[shell.id])
+        }
     }
 
     @Test fun severalQuestionsPageAndSubmitTogether() = sessionTest { h ->

@@ -6,32 +6,49 @@ import UIKit
 /// (`ShareSender`), and hands the rest to the app (ShareHandoff.swift).
 final class ShareViewController: UIViewController {
   private var model: ShareModel?
+  private var dictationEngine: ShareDictationEngine?
   private var loading: Task<Void, Never>?
+  private var sendTask: Task<Void, Never>?
+  private var saveTask: Task<Void, Never>?
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    let dictationEngine = ShareDictationEngine(hostView: view)
+    self.dictationEngine = dictationEngine
+
     // A Share Sheet suggestion names its session (`ShareSuggestion`).
     let conversation = (extensionContext?.intent as? INSendMessageIntent)?.conversationIdentifier
     let model = ShareModel(
-      targets: ShareTargets.load(),
-      credentials: ShareCredentialStore.live.load(),
-      store: ShareHandoffStore.live,
-      conversation: conversation
+      targets: nil,
+      credentials: nil,
+      store: nil,
+      hasLoadedTargets: false,
+      dictationClient: dictationEngine.client
     )
+    model.onDictationSendReady = { [weak self] in self?.send() }
     self.model = model
+    if model.dictation.isEnabled {
+      // The dictation bar's scope compiles its pipelines ahead of the first
+      // press (only once one has been shown on this install).
+      DotScopeRenderer.prepare()
+    }
+    // The app the sheet is over: Control Center, a banner, or leaving it.
+    // Selector observers go with this controller.
+    let center = NotificationCenter.default
+    center.addObserver(self, selector: #selector(hostBecameActive), name: .NSExtensionHostDidBecomeActive, object: nil)
+    center.addObserver(self, selector: #selector(hostResignedActive), name: .NSExtensionHostWillResignActive, object: nil)
+    center.addObserver(self, selector: #selector(hostResignedActive), name: .NSExtensionHostDidEnterBackground, object: nil)
     let host = UIHostingController(rootView: ShareView(
       model: model,
       onCancel: { [weak self] in
-        // From Send until it closes, the sheet is the send's to end.
-        guard !model.isBusy, let self, !self.completed else { return }
+        // From network Send until it closes, the sheet is the send's to end.
+        guard !model.isSendingOrSaving, let self, !self.completed, self.saveTask == nil else { return }
         self.completed = true
         model.discardFiles()
         self.extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
       },
       onSend: { [weak self] in self?.send() },
-      onSendLater: { [weak self] in
-        if model.sendLater() { self?.finish() }
-      },
+      onSendLater: { [weak self] in self?.sendLater() },
       onContinue: { [weak self] in self?.continueInApp() },
       onDone: { [weak self] in self?.finish() }
     ))
@@ -43,7 +60,36 @@ final class ShareViewController: UIViewController {
 
     let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
       .flatMap { $0.attachments ?? [] }
-    loading = Task { await model.load(providers) }
+    loading = Task {
+      let (targets, credentials, store) = await Task.detached(priority: .userInitiated) {
+        let targets = ShareTargets.load()
+        let store = ShareHandoffStore.live
+        let credentials = targets != nil ? ShareCredentialStore.live.load() : nil
+        return (targets, credentials, store)
+      }.value
+      guard !Task.isCancelled else { return }
+      model.configure(targets: targets, credentials: credentials, store: store, conversation: conversation)
+      if targets != nil {
+        await model.load(providers)
+      } else {
+        model.isLoading = false
+      }
+    }
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    guard presentedViewController == nil,
+          isBeingDismissed || parent?.isBeingDismissed == true else { return }
+    if let coordinator = transitionCoordinator, coordinator.isInteractive {
+      let model = model
+      coordinator.notifyWhenInteractionChanges { context in
+        guard !context.isCancelled else { return }
+        MainActor.assumeIsolated { model?.dictation.teardown() }
+      }
+    } else {
+      model?.dictation.teardown()
+    }
   }
 
   /// However the sheet goes (a swipe down included), its own copies of
@@ -51,8 +97,24 @@ final class ShareViewController: UIViewController {
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
     loading?.cancel()
-    model?.discardFiles()
+    model?.dictation.teardown()
+    let activeSend = completed ? nil : sendTask
+    let activeSave = saveTask
+    activeSend?.cancel()
+    if activeSend != nil || activeSave != nil {
+      let model = model
+      Task {
+        if let activeSend { await activeSend.value }
+        if let activeSave { await activeSave.value }
+        model?.discardFiles()
+      }
+    } else {
+      model?.discardFiles()
+    }
   }
+
+  @objc private func hostBecameActive() { model?.isHostActive = true }
+  @objc private func hostResignedActive() { model?.isHostActive = false }
 
   /// The request completes or cancels once.
   private var completed = false
@@ -63,17 +125,26 @@ final class ShareViewController: UIViewController {
     extensionContext?.completeRequest(returningItems: nil)
   }
 
-  /// Waits for the server to take it, shows the checkmark, then goes.
+  /// Commits `.sending` synchronously on `@MainActor`, waits for the server
+  /// to take it, shows the checkmark, then closes.
   private func send() {
-    guard let model, model.canSend else { return }
-    Task {
-      let images = model.images.count, files = model.files.count, text = model.composedText
-      guard let sent = await model.send() else { return }
+    guard let model, sendTask == nil, saveTask == nil, let prepared = model.beginSend() else { return }
+    isModalInPresentation = true
+    sendTask = Task {
+      defer {
+        self.sendTask = nil
+        self.isModalInPresentation = model.isSendingOrSaving
+      }
+      guard let sent = await model.performSend(prepared) else { return }
       model.discardFiles()
       // The suggestion and the notification go, side by side and off the
       // main actor, while the checkmark lands; the sheet closes once both
       // have, or a second after the checkmark at most.
-      let body = ShareComposition.notificationBody(text: text, images: images, files: files)
+      let body = ShareComposition.notificationBody(
+        text: prepared.text,
+        images: prepared.imageCount,
+        files: prepared.fileCount
+      )
       let followUp = Task.detached {
         async let donated: Void = ShareSuggestion.donate(serverKey: sent.serverKey, sessionID: sent.sessionID, title: sent.title)
         async let notified: Void = ShareNotifier.sent(
@@ -98,22 +169,43 @@ final class ShareViewController: UIViewController {
     timer.cancel()
   }
 
+  private func sendLater() {
+    guard let model, saveTask == nil, sendTask == nil, !model.isSendingOrSaving else { return }
+    isModalInPresentation = true
+    saveTask = Task {
+      defer {
+        self.saveTask = nil
+        self.isModalInPresentation = model.isSendingOrSaving
+      }
+      if await model.sendLater() { finish() }
+    }
+  }
+
   /// Saves the share as the session's draft, then opens the app on it. A
   /// share extension has no API to open its app: like Telegram's Share to
   /// Story and Bluesky's extension, it asks the `UIApplication` found up the
   /// responder chain. Apple may close that path, so a notification to tap
   /// stands in when the app doesn't open.
   private func continueInApp() {
-    guard let model, model.saveToContinue() else { return }
-    let title = model.destination?.title ?? "OpenCode"
-    openApp(ShareConversation.continueURL) { [weak self] opened in
-      Task { @MainActor in
-        if opened {
-          self?.finish()
-        } else if await ShareNotifier.continueInApp(title: title) {
-          self?.finish()
-        } else {
-          model.phase = .continueManually
+    guard let model, saveTask == nil, sendTask == nil, model.canContinue else { return }
+    isModalInPresentation = true
+    saveTask = Task {
+      defer {
+        self.saveTask = nil
+        self.isModalInPresentation = model.isSendingOrSaving
+      }
+      guard await model.saveToContinue() else { return }
+      let title = model.destination?.title ?? "OpenCode"
+      openApp(ShareConversation.continueURL) { [weak self] opened in
+        Task { @MainActor in
+          if opened {
+            self?.finish()
+          } else if await ShareNotifier.continueInApp(title: title) {
+            self?.finish()
+          } else {
+            model.phase = .continueManually
+            self?.isModalInPresentation = model.isSendingOrSaving
+          }
         }
       }
     }

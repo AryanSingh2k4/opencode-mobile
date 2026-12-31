@@ -35,7 +35,7 @@ class ComposerAutocompleteTestsTextEdits {
         },
         configureDependencies = {
             this[Clock] = TestClock()
-            this[OpenCodeClient] = this[OpenCodeClient].copy(findFiles = { _, _, _, _ -> emptyList() })
+            this[OpenCodeClient] = this[OpenCodeClient].copy(findMentionPaths = { _, _, _, _ -> emptyList() })
         },
     )
 
@@ -75,6 +75,25 @@ class ComposerAutocompleteTestsTextEdits {
         assertTrue(DraftShape("a").hasText)
         assertTrue(DraftShape("\u00A0x\u2003").hasText)
         assertFalse("Like trimming whitespace and newlines", DraftShape("\u00A0\u2003").hasText)
+    }
+
+    @Test fun typedCompactUsesTheSessionActionWhenOnlyReviewIsListed() = sessionTest { h ->
+        val commands = listOf(OpenCodeAutocompleteCommand("review"))
+        val store = h.makeStore(exhaustive = false) {
+            this[OpenCodeClient] = this[OpenCodeClient].copy(
+                commands = { _, _ -> commands },
+                compactSession = { _, id -> assertEquals(session.id, id) },
+            )
+        }
+
+        store.send(Action.Binding(BindingAction.Draft("/compact")))
+        store.receive(Action.Autocomplete(ComposerAutocompleteAction.CommandsLoaded(session.directory, commands)))
+        assertEquals(listOf("command:compact"), store.state.autocomplete.rows.map { it.id })
+
+        store.send(Action.SendTapped)
+        store.receive(Action.SessionSheet(SessionSheetFeature.Action.CompactFinished(error = null, model = null)))
+        assertEquals("", store.state.draft)
+        assertFalse(store.state.isAwaitingReply)
     }
 
     @Test fun builtInConnectAppearsInSlashPickerAndOpensConnectionsWithoutSending() = sessionTest { h ->

@@ -19,7 +19,13 @@ struct ModelPickerTests {
   // MARK: Sections
 
   @Test func favoritesThenOneSectionPerProviderInTheServersOrder() {
-    let sections = ModelPickerSection.sections(models: [cirrusZen, cirrusRouter, mini, basalt], favorites: [basalt.id, cirrusRouter.id])
+    let sections = OnePickerCatalog.sections(
+      models: [cirrusZen, cirrusRouter, mini, basalt],
+      favorites: [basalt.id, cirrusRouter.id],
+      recents: [],
+      currentModelID: nil,
+      filter: ""
+    )
     #expect(sections.map(\.title) == ["Favorites", "OpenCode", "OpenRouter", "Halcyon"])
     #expect(sections[0].models == [cirrusRouter, basalt])
     #expect(sections[1].models == [cirrusZen, mini])
@@ -27,18 +33,32 @@ struct ModelPickerTests {
   }
 
   @Test func aModelSeveralProvidersOfferIsListedUnderEach() {
-    let sections = ModelPickerSection.sections(models: [cirrusZen, cirrusRouter], favorites: [])
+    let sections = OnePickerCatalog.sections(
+      models: [cirrusZen, cirrusRouter],
+      favorites: [],
+      recents: [],
+      currentModelID: nil,
+      filter: ""
+    )
     #expect(sections.map(\.title) == ["OpenCode", "OpenRouter"])
     #expect(sections.flatMap(\.models).map(\.name) == ["Cirrus 4", "Cirrus 4"])
   }
 
+  @Test func workspaceProviderNamesLabelSectionsAndMatchSearches() {
+    var model = cirrusZen
+    model.providerName = "Anomaly / OpenCode"
+    let section = ModelPickerSection(kind: .provider(model.providerID), models: [model])
+    #expect(section.title == "Anomaly / OpenCode")
+    #expect(ModelSearch.rank([model, cirrusRouter], query: "anomaly cirrus", favorites: []) == [model])
+  }
+
   @Test func searchDropsFavoritesAndMatchesNamesAndProviders() {
     let models = [cirrusZen, cirrusRouter, mini, basalt]
-    let byName = ModelPickerSection.sections(models: models, favorites: [basalt.id], filter: "basalt")
-    #expect(byName.map(\.title) == ["Halcyon"])
-    let byProvider = ModelPickerSection.sections(models: models, favorites: [], filter: "OpenRouter")
+    let byName = OnePickerCatalog.sections(models: models, favorites: [basalt.id], recents: [], currentModelID: nil, filter: "basalt")
+    #expect(byName == [ModelPickerSection(kind: .searchResults, models: [basalt])])
+    let byProvider = OnePickerCatalog.sections(models: models, favorites: [], recents: [], currentModelID: nil, filter: "OpenRouter")
     #expect(byProvider.flatMap(\.models) == [cirrusRouter])
-    #expect(ModelPickerSection.sections(models: models, favorites: [], filter: "zzz").isEmpty)
+    #expect(OnePickerCatalog.sections(models: models, favorites: [], recents: [], currentModelID: nil, filter: "zzz").isEmpty)
   }
 
   // MARK: Search (OC-331)
@@ -97,13 +117,17 @@ struct ModelPickerTests {
   }
 
   @Test func bothPickersShareTheSearch() {
-    let sections = ModelPickerSection.sections(models: catalog, favorites: [opus.id], filter: "anthropic opus")
-    #expect(sections.map(\.title) == ["Anthropic", "OpenRouter"])
     var plain = state(model: nil)
     plain.models = catalog
     plain.modelFilter = "anthropic opus"
-    #expect(plain.filteredModels == [opus, routerOpus])
-    #expect(plain.modelSections.map(\.title) == ["Anthropic", "OpenRouter"])
+    let sections = OnePickerCatalog.sections(
+      models: plain.pickerModels,
+      favorites: [opus.id],
+      recents: plain.recentModelIDs,
+      currentModelID: plain.currentModelInfo?.id,
+      filter: plain.modelFilter
+    )
+    #expect(sections == [ModelPickerSection(kind: .searchResults, models: [opus, routerOpus])])
   }
 
   // MARK: Level scale
@@ -207,7 +231,7 @@ struct ModelPickerTests {
     var runs: [String] = []
     restore.schedule(after: .milliseconds(30)) { runs.append("first") }
     restore.schedule(after: .milliseconds(30)) { runs.append("second") }
-    try await Task.sleep(for: .milliseconds(150))
+    for _ in 0..<500 where runs.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
     #expect(runs == ["second"])
     restore.schedule(after: .milliseconds(30)) { runs.append("third") }
     restore.cancel()
@@ -316,8 +340,15 @@ struct ModelPickerTests {
     await store.send(.toggleFavoriteModel(cirrusRouter)) {
       $0.$favoriteModelIDs.withLock { $0 = [self.cirrusRouter.id] }
     }
-    #expect(store.state.modelSections.first?.title == "Favorites")
-    #expect(store.state.modelSections.first?.models == [cirrusRouter])
+    let sections = OnePickerCatalog.sections(
+      models: store.state.pickerModels,
+      favorites: store.state.favoriteModelIDs,
+      recents: [],
+      currentModelID: nil,
+      filter: ""
+    )
+    #expect(sections.first?.title == "Favorites")
+    #expect(sections.first?.models == [cirrusRouter])
     await store.send(.toggleFavoriteModel(cirrusRouter)) {
       $0.$favoriteModelIDs.withLock { $0 = [] }
     }
@@ -347,9 +378,14 @@ struct ModelPickerTests {
         $0[self.server.persistenceID] = .init(models: [self.cirrusZen, self.cirrusRouter, self.mini, self.basalt])
       }
     }
-    #expect((store.state.favoriteModels + store.state.unfavoriteModels).map(\.id) == [
-      basalt.id, cirrusZen.id, cirrusRouter.id, mini.id,
-    ])
+    let sections = OnePickerCatalog.sections(
+      models: store.state.pickerModels,
+      favorites: store.state.favoriteModelIDs,
+      recents: [],
+      currentModelID: nil,
+      filter: store.state.modelFilter
+    )
+    #expect(sections.first == ModelPickerSection(kind: .favorites, models: [basalt]))
     await store.send(.variantPicked("low")) {
       $0.currentModel = self.cirrusZen.ref(variant: "low")
       $0.pendingModel = self.cirrusZen.ref(variant: "low")
@@ -426,6 +462,7 @@ struct ModelPickerTests {
     var initial = state(model: cirrusZen.ref)
     initial.models = [cirrusZen]
     let store = TestStore(initialState: initial) { SessionFeature() } withDependencies: {
+      $0.continuousClock = ImmediateClock()
       $0.openCodeClient.modelCatalog = { _, _ throws(OpenCodeClientError) in
         let attempt = attempts.withValue {
           $0 += 1
@@ -452,6 +489,34 @@ struct ModelPickerTests {
     #expect(attempts.value == 2)
   }
 
+  /// Rapid `model.updated` bursts within the 250 ms debounce window coalesce
+  /// into a single catalog fetch instead of starting and cancelling per event.
+  @Test func aCatalogChangeBurstCoalescesWithinDebounceWindow() async {
+    let clock = TestClock()
+    let attempts = LockIsolated(0)
+    var initial = state(model: cirrusZen.ref)
+    initial.models = [cirrusZen]
+    let store = TestStore(initialState: initial) { SessionFeature() } withDependencies: {
+      $0.continuousClock = clock
+      $0.openCodeClient.modelCatalog = { _, _ in
+        attempts.withValue { $0 += 1 }
+        return OpenCodeModelCatalog(models: [self.cirrusZen, self.basalt], defaultModel: nil)
+      }
+    }
+    await store.send(.catalogChanged(.models))
+    await clock.advance(by: .milliseconds(100))
+    await store.send(.catalogChanged(.models))
+    await clock.advance(by: .milliseconds(100))
+    await store.send(.catalogChanged(.models))
+    #expect(attempts.value == 0)
+    await clock.advance(by: .milliseconds(250))
+    await store.receive(\.modelsResponse.success) {
+      $0.models = [self.cirrusZen, self.basalt]
+      $0.$modelDisplayNamesByServer.withLock { $0[self.server.persistenceID] = .init(models: [self.cirrusZen, self.basalt]) }
+    }
+    #expect(attempts.value == 1)
+  }
+
   /// An empty first answer (a cold server's plugins still loading) leaves
   /// the list empty; the change that follows fills it.
   @Test func aCatalogChangeFillsAListThatCameBackEmpty() async {
@@ -459,6 +524,7 @@ struct ModelPickerTests {
     var initial = state(model: cirrusZen.ref)
     initial.models = []
     let store = TestStore(initialState: initial) { SessionFeature() } withDependencies: {
+      $0.continuousClock = ImmediateClock()
       $0.openCodeClient.modelCatalog = { _, _ in OpenCodeModelCatalog(models: models.value, defaultModel: nil) }
     }
     await store.send(.modelListOpened) { $0.isLoadingModels = true }
@@ -494,8 +560,9 @@ struct ModelPickerTests {
     }
     await store.receive(\.modelsResponse.failure) {
       $0.isLoadingModels = false
-      $0.modelsLoadError = timeoutError.localizedDescription
+      $0.modelsLoadError = timeoutError.message
     }
+    #expect(store.state.modelsLoadError?.contains("OpenCodeClientError") == false)
 
     shouldFail.setValue(false)
     await store.send(.modelListOpened) {
@@ -582,18 +649,18 @@ struct ModelPickerTests {
   @Test func theSheetsRecentSitsAfterFavoritesWithoutThemUpToItsLimit() {
     let models = [opus55, sonnet55Anthropic, argon, astra, haiku]
     let recents = [opus55.id, "gone/model", argon.id, astra.id, haiku.id, sonnet55Anthropic.id]
-    let sections = ModelPickerSection.sections(models: models, favorites: [opus55.id], recents: recents, recentLimit: 3)
+    let sections = OnePickerCatalog.sections(models: models, favorites: [opus55.id], recents: recents, currentModelID: nil, filter: "", recentLimit: 3)
     #expect(sections.map(\.title) == ["Favorites", "Recent", "Anthropic", "Console Google", "OpenAI"])
     #expect(sections[0].models == [opus55])
     #expect(sections[1].models == [argon, astra, haiku], "Up to 3, most recent first, skipping favorites and models no longer listed")
     #expect(sections[2].models == [opus55, sonnet55Anthropic, haiku], "Providers still list every model")
 
-    let searching = ModelPickerSection.sections(models: models, favorites: [opus55.id], filter: "argon", recents: recents, recentLimit: 3)
+    let searching = OnePickerCatalog.sections(models: models, favorites: [opus55.id], recents: recents, currentModelID: nil, filter: "argon", recentLimit: 3)
     #expect(!searching.contains { $0.kind == .recent || $0.kind == .favorites }, "Searching drops Recent with Favorites")
-    #expect(ModelPickerSection.sections(models: models, favorites: [], recents: recents, recentLimit: 0).first?.kind != .recent)
-    #expect(ModelPickerSection.sections(models: models, favorites: [], recents: [], recentLimit: 3).first?.kind != .recent)
-    #expect(ModelPickerSection.sections(models: models, favorites: []).map(\.title) == ["Anthropic", "Console Google", "OpenAI"],
-            "Without recents (the custom picker's list) nothing changes")
+    #expect(OnePickerCatalog.sections(models: models, favorites: [], recents: recents, currentModelID: nil, filter: "", recentLimit: 0).first?.kind != .recent)
+    #expect(OnePickerCatalog.sections(models: models, favorites: [], recents: [], currentModelID: nil, filter: "", recentLimit: 3).first?.kind != .recent)
+    #expect(OnePickerCatalog.sections(models: models, favorites: [], recents: [], currentModelID: nil, filter: "").map(\.title) == ["Anthropic", "Console Google", "OpenAI"],
+            "Without recents nothing changes")
   }
 
   @Test func searchParsesTrailingLevelAndReturnPicksBestMatchAtThatLevel() async throws {

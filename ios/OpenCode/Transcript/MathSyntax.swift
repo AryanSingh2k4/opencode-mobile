@@ -64,6 +64,7 @@ nonisolated enum MathSyntax {
     var masked = ""
     var spans: [InlineSpan] = []
     var index = 0
+    var hasNoClosingParen = false
 
     func math(_ source: ArraySlice<Character>, _ delimiter: Delimiter) {
       masked += placeholder(spans.count)
@@ -84,17 +85,21 @@ nonisolated enum MathSyntax {
         continue
       }
       if character == "\\", index + 1 < characters.count {
-        if characters[index + 1] == "(",
-           let close = find(["\\", ")"], in: characters, from: index + 2),
-           isSource(characters[(index + 2)..<close]) {
-          math(characters[(index + 2)..<close], .parenthesis)
-          index = close + 2
-        } else {
-          // An escape: `\$` is a dollar sign, never a delimiter.
-          masked.append(character)
-          masked.append(characters[index + 1])
-          index += 2
+        if characters[index + 1] == "(", !hasNoClosingParen {
+          if let close = find(["\\", ")"], in: characters, from: index + 2) {
+            if isSource(characters[(index + 2)..<close]) {
+              math(characters[(index + 2)..<close], .parenthesis)
+              index = close + 2
+              continue
+            }
+          } else {
+            hasNoClosingParen = true
+          }
         }
+        // An escape: `\$` is a dollar sign, never a delimiter.
+        masked.append(character)
+        masked.append(characters[index + 1])
+        index += 2
         continue
       }
       if character == "$" {
@@ -186,14 +191,14 @@ nonisolated enum MathSyntax {
   }
 
   /// The first unescaped occurrence of `pattern`.
-  private static func find(_ pattern: [Character], in characters: [Character], from start: Int) -> Int? {
+  static func find(_ pattern: [Character], in characters: [Character], from start: Int) -> Int? {
     var index = start
     while index + pattern.count <= characters.count {
-      if characters[index] == "\\", pattern.first != "\\" {
+      if characters[index..<index + pattern.count].elementsEqual(pattern) { return index }
+      if characters[index] == "\\" {
         index += 2
         continue
       }
-      if Array(characters[index..<index + pattern.count]) == pattern { return index }
       index += 1
     }
     return nil
@@ -202,7 +207,7 @@ nonisolated enum MathSyntax {
   /// The `$` closing one opened just before `start`, by the currency rules.
   /// Only the next unescaped `$` can close it, and inline `$` math stays on
   /// one line.
-  private static func closingDollar(in characters: [Character], from start: Int) -> Int? {
+  static func closingDollar(in characters: [Character], from start: Int) -> Int? {
     guard start < characters.count, !characters[start].isWhitespace, characters[start] != "$" else { return nil }
     var index = start
     while index < characters.count {
@@ -222,7 +227,7 @@ nonisolated enum MathSyntax {
     return nil
   }
 
-  private static func isSource(_ characters: ArraySlice<Character>) -> Bool {
+  static func isSource(_ characters: ArraySlice<Character>) -> Bool {
     characters.contains { !$0.isWhitespace }
   }
 }

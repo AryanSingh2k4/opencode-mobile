@@ -18,6 +18,7 @@ nonisolated extension OpenCodeClient {
     guard info.identifies(server) else {
       throw OpenCodeClientError(message: "A different OpenCode server answered at this address.")
     }
+    await OpenCodeReadCache.shared.storeServerVersion(info.version, for: server.persistenceID)
   }
 
   private struct DefaultLocationPayload: Decodable, Sendable { var directory: String }
@@ -26,7 +27,9 @@ nonisolated extension OpenCodeClient {
   @concurrent
   static func requestDefaultDirectory(_ server: OpenCodeServer) async -> String? {
     let payload: DefaultLocationPayload? = try? await request(path: "/api/location", retry: .once, server: server)
-    return payload.flatMap { $0.directory.isEmpty ? nil : $0.directory }
+    guard let directory = payload.flatMap({ $0.directory.isEmpty ? nil : $0.directory }) else { return nil }
+    AgentFileLoader.rememberDefaultDirectory(directory, for: server)
+    return directory
   }
 
   @concurrent
@@ -82,8 +85,12 @@ nonisolated extension OpenCodeClient {
     // changes networks. The server's own list is optional: an older server
     // without it still pairs.
     var reported: [String] = []
-    if let info: InfoPayload = try? await request(path: "/api/info", server: server), let urls = info.urls {
-      reported = urls
+    if let info: ServerInfoPayload = try? await request(
+      path: "/api/info", timeout: ServerLinkStore.probeTimeout, retry: .once,
+      followsRedirects: false, server: server
+    ) {
+      if let urls = info.urls { reported = urls }
+      server.reportedHostname = info.hostname.flatMap(OpenCodeServer.displayName(fromHostname:))
     }
     var seen: Set<String> = [server.url]
     server.alternateURLs = (candidates + reported)
@@ -95,17 +102,17 @@ nonisolated extension OpenCodeClient {
 
   /// The most telling reason no address redeemed the code: a server that
   /// answered beats one that couldn't be reached.
-  private static func pairingFailure(_ failures: [OpenCodeClientError]) -> OpenCodeClientError {
+  static func pairingFailure(_ failures: [OpenCodeClientError]) -> OpenCodeClientError {
     let details = failures.flatMap(\.connectionFailures)
     if failures.contains(where: { $0.statusCode == 401 }) {
       return OpenCodeClientError(
-        message: "This pairing code expired or was already used. Run `opencode pair --remote` again.",
+        message: "Couldn’t pair because this code expired or was already used. Pairing links work once and expire quickly—link previews in Messages or Slack can use them up. Open Settings › Pairing in OpenCode Desktop or run opencode pair --remote to generate a fresh code.",
         statusCode: 401, connectionFailures: details
       )
     }
     if failures.contains(where: { $0.statusCode == 404 }) {
       return OpenCodeClientError(
-        message: "This server doesn’t support pairing links. Update OpenCode on your computer, or enter the server manually.",
+        message: "Couldn’t pair because this server doesn’t support pairing links. Update OpenCode Desktop or CLI on your computer, or enter the server manually.",
         statusCode: 404, connectionFailures: details
       )
     }

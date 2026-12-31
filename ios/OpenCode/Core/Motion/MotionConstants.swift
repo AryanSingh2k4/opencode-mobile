@@ -48,10 +48,7 @@ nonisolated enum Motion {
   static let rollDistance = Tunable<CGFloat>("motion.geometry.rollDistance", "Roll (pt)", default: 5, in: 0...16, step: 0.5)
   static let blurSubtle = Tunable<CGFloat>("motion.geometry.blurSubtle", "Subtle blur (pt)", default: 3, in: 0...12, step: 0.5)
   static let blurPanel = Tunable<CGFloat>("motion.geometry.blurPanel", "Panel blur (pt)", default: 8, in: 0...24, step: 0.5)
-  static let blurSheet = Tunable<CGFloat>("motion.geometry.blurSheet", "Sheet blur (pt)", default: 14, in: 0...30, step: 0.5)
-  static let blurBackdrop = Tunable<CGFloat>("motion.geometry.blurBackdrop", "Backdrop blur (pt)", default: 18, in: 0...40, step: 0.5)
   static let entranceRise = Tunable<CGFloat>("motion.geometry.entranceRise", "Entrance rise (pt)", default: 6, in: 0...20, step: 1)
-  static let panelRise = Tunable<CGFloat>("motion.geometry.panelRise", "Panel rise (pt)", default: 10, in: 0...28, step: 1)
   static let widthLead = Tunable<CGFloat>("motion.geometry.widthLead", "Flight width lead (×)", default: 1.65, in: 1.0...2.5, step: 0.05)
   static let flickVelocity = Tunable<CGFloat>("motion.geometry.flickVelocity", "Flick (pt/s)", default: 250, in: 100...900, step: 25)
 
@@ -92,7 +89,7 @@ nonisolated enum Motion {
     store.register(releaseOmega)
     store.register(keyboardDuration)
     store.register(pressDuration, swapInDuration, swapOutDuration, dimDuration, reducedDuration, contentDelay, staggerStep, staggerCap)
-    store.register(pressScale, microInScale, swapScale, rollDistance, blurSubtle, blurPanel, blurSheet, blurBackdrop, entranceRise, panelRise, widthLead, flickVelocity)
+    store.register(pressScale, microInScale, swapScale, rollDistance, blurSubtle, blurPanel, entranceRise, widthLead, flickVelocity)
     store.register(breathPeriod, sweepPeriod)
     let stale = store.overrides.keys.filter(isRetiredKey)
     if !stale.isEmpty {
@@ -113,84 +110,42 @@ nonisolated enum Motion {
     "reducedFade", "fadeFast", "fadeStandard", "fadeSlow", "contentDelay", "handoffDelay", "staggerStep",
     "foldHandoverRatio", "blurSubtle", "blurPanel", "blurSheet", "blurBackdrop", "entranceRise", "panelRise",
   ]
-
-  // MARK: - Deprecated (migrate to roles in Phase 3; removed in Phase 5)
-
-  /// Today's 0.34 s / 0.12 panel spring, kept fixed for the screens that
-  /// haven't moved to `Motion.panelOpen` yet.
-  @available(*, deprecated, message: "Use Motion.panelOpen")
-  static let legacyPanelOpen = MotionSpring(duration: 0.34, bounce: 0.12)
-  @available(*, deprecated, renamed: "swapInDuration")
-  static var fadeStandard: Tunable<Double> { swapInDuration }
-  @available(*, deprecated, renamed: "swapOutDuration")
-  static var fadeFast: Tunable<Double> { swapOutDuration }
-  @available(*, deprecated, renamed: "dimDuration")
-  static var fadeSlow: Tunable<Double> { dimDuration }
-  @available(*, deprecated, renamed: "reducedDuration")
-  static var reducedFade: Tunable<Double> { reducedDuration }
-  @available(*, deprecated, message: "Use Motion.<role>.animation(reduceMotion:)")
-  static var reducedFadeAnimation: Animation { reduced.curve().animation }
-  @available(*, deprecated, renamed: "microIn")
-  static var microPop: MotionRole { microIn }
-  @available(*, deprecated, renamed: "microOut")
-  static var microExit: MotionRole { microOut }
-  @available(*, deprecated, renamed: "panelClose")
-  static var morphClose: MotionRole { panelClose }
-  @available(*, deprecated, renamed: "layout")
-  static var disclosureOpen: MotionRole { layout }
-  @available(*, deprecated, renamed: "release")
-  static var drawerSlide: MotionRole { release }
-}
-
-/// A fixed spring in SwiftUI's terms, for the few deprecated aliases that
-/// must keep today's numbers until their screens migrate.
-nonisolated struct MotionSpring: Equatable, Sendable {
-  var duration: Double
-  var bounce: Double
-
-  var animation: Animation { .spring(duration: duration, bounce: bounce) }
-
-  /// The spring, or `Motion.reduced` under Reduce Motion.
-  func animation(reduceMotion: Bool, delay: Double = 0) -> Animation {
-    let base = reduceMotion ? Motion.reduced.curve().animation : animation
-    return delay > 0 ? base.delay(delay) : base
-  }
 }
 
 extension TunableSpring {
-  /// Returns the spring animation, or `Motion.reduced` when `reduceMotion`
-  /// is true, optionally delayed by `delay` seconds.
+  /// Returns the spring animation, or `Motion.reduced` (no delay) when
+  /// `reduceMotion` is true; otherwise optionally delayed by `delay` seconds.
   nonisolated func animation(reduceMotion: Bool, delay: Double = 0) -> Animation {
     let base = reduceMotion ? Motion.reduced.curve().animation : animation
-    return delay > 0 ? base.delay(delay) : base
+    return delay > 0 && !reduceMotion ? base.delay(delay) : base
   }
 
-  /// Returns the spring animation, or `Motion.reduced` when `reduceMotion`
-  /// is true, delayed by `delay.value` seconds.
+  /// Returns the spring animation, or `Motion.reduced` (no delay) when
+  /// `reduceMotion` is true; otherwise delayed by `delay.value` seconds.
   nonisolated func animation(reduceMotion: Bool, delay: Tunable<Double>) -> Animation {
     animation(reduceMotion: reduceMotion, delay: delay.value)
   }
 }
 
 extension Tunable where Value == Double {
-  /// `.easeOut(duration: value)` (or `Motion.reduced` when `reduceMotion` is true).
+  /// `.easeOut(duration: value)` (or `Motion.reduced`, no delay, when `reduceMotion` is true).
   nonisolated func easeOut(delay: Double = 0, reduceMotion: Bool = false) -> Animation {
     let base: Animation = reduceMotion ? Motion.reduced.curve().animation : .easeOut(duration: value)
-    return delay > 0 ? base.delay(delay) : base
+    return delay > 0 && !reduceMotion ? base.delay(delay) : base
   }
 
-  /// `.easeOut(duration: value)` delayed by `delay.value`.
+  /// `.easeOut(duration: value)` delayed by `delay.value` (no delay under Reduce Motion).
   nonisolated func easeOut(delay: Tunable<Double>, reduceMotion: Bool = false) -> Animation {
     easeOut(delay: delay.value, reduceMotion: reduceMotion)
   }
 
-  /// `.easeInOut(duration: value)` (or `Motion.reduced` when `reduceMotion` is true).
+  /// `.easeInOut(duration: value)` (or `Motion.reduced`, no delay, when `reduceMotion` is true).
   nonisolated func easeInOut(delay: Double = 0, reduceMotion: Bool = false) -> Animation {
     let base: Animation = reduceMotion ? Motion.reduced.curve().animation : .easeInOut(duration: value)
-    return delay > 0 ? base.delay(delay) : base
+    return delay > 0 && !reduceMotion ? base.delay(delay) : base
   }
 
-  /// `.easeInOut(duration: value)` delayed by `delay.value`.
+  /// `.easeInOut(duration: value)` delayed by `delay.value` (no delay under Reduce Motion).
   nonisolated func easeInOut(delay: Tunable<Double>, reduceMotion: Bool = false) -> Animation {
     easeInOut(delay: delay.value, reduceMotion: reduceMotion)
   }

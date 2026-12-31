@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">Trego daljen e guaskës</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">Trego objektivin</string>
+    <string name="session_goal_capsule">Objektivi</string>
     <string name="session_goal_following">Duke ndjekur objektivin</string>
     <string name="session_goal_paused">Objektivi në pauzë</string>
     <string name="session_goal_reached">Objektivi u arrit</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">I palexuar</string>
     <string name="session_mute">Hesht</string>
     <string name="session_muted">Pa zë</string>
+    <string name="session_open_at_launch">Hap në nisje</string>
     <string name="session_compact">Kompakt</string>
     <string name="session_fork">Degëzo</string>
     <string name="session_toggle_on_description">Aktivizuar</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">Hap foton në ekran të plotë</string>
     <string name="session_attachment_image_description">Imazhi i bashkëngjitur %1$d</string>
     <string name="session_attachment_video_description">Videoja e bashkëngjitur %1$d</string>
+    <string name="session_attachment_video_file_description">Videoja e bashkëngjitur %1$s</string>
+    <string name="session_attachment_open_video_label">Luaj videon në ekran të plotë</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">Përgjigjja jote</string>
     <string name="session_answer_own_type_label">Shkruaj ose dikto përgjigjen tënde</string>
@@ -138,6 +142,7 @@
     <string name="session_message_placeholder">Mesazh</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">Kthehu në sesionin kryesor</string>
+    <string name="session_subagent_main_session">Sesioni kryesor</string>
     <string name="session_header_open_from_catch_up_label">Hap sesionin dhe dil nga shikimi i të rejave</string>
     <string name="session_header_show_details_label">Trego detajet e sesionit</string>
     <string name="session_header_idle_description">Në pritje</string>
@@ -166,9 +171,8 @@
     <string name="session_shell_load_earlier">Ngarko të mëparshmet</string>
     <string name="session_shell_output_unavailable_title">Rezultati nuk është i disponueshëm</string>
     <string name="session_shell_output_unavailable_message">Serveri nuk e ka më rezultatin e kësaj guaske.</string>
-    <string name="session_shell_no_output_yet_title">Ende pa rezultat</string>
     <string name="session_shell_no_output_title">Pa rezultat</string>
-    <string name="session_shell_no_output_yet_message">Rezultati shfaqet këtu ndërsa komanda e shkruan.</string>
+    <string name="session_shell_waiting_for_output">Në pritje të rezultatit…</string>
     <string name="session_shell_status_stopping">Po ndalet…</string>
     <string name="session_shell_status_unavailable">Nuk disponohet</string>
     <string name="session_shell_status_interrupted">E ndërprerë</string>
@@ -221,6 +225,10 @@
         <item quantity="one">%1$d skript</item>
         <item quantity="other">%1$d skripte</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="one">%1$d në sfond</item>
+        <item quantity="other">%1$d në sfond</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">%1$ds</string>
     <string name="session_background_work_elapsed_minutes">%1$dm %2$ss</string>
@@ -239,6 +247,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">Po rilidhet me %1$s…</string>
+    <string name="session_call_reconnecting">Po rilidhet…</string>
     <string name="session_server_connect_failed">Nuk u lidh dot me %1$s</string>
     <string name="session_server_sign_in_failed">Nuk u krye dot hyrja në %1$s</string>
     <string name="session_server_pair_again">Çifto sërish</string>
@@ -268,6 +277,7 @@
     <string name="session_undo_message_failed">Mesazhi nuk u zhbë dot: %1$s</string>
     <string name="session_revert_failed">Nuk u rikthye dot</string>
     <string name="session_revert_failed_details">Nuk u rikthye dot: %1$s</string>
+    <string name="session_request_reply_refused">Serveri e refuzoi këtë përgjigje</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">Sesioni nuk u riemërtua dot</string>
@@ -305,6 +315,9 @@
     <string name="session_starter_project_purpose">Çfarë bën ky projekt?</string>
     <string name="session_starter_code_tour">Më shpjego shkurt kodin</string>
     <string name="session_starter_recent_changes">Çfarë ka ndryshuar këtu së fundmi?</string>
+    <string name="session_starter_get_set_up">Më ndihmo ta konfiguroj OpenCode</string>
+    <string name="session_starter_what_can_you_do">Me çfarë mund të më ndihmosh?</string>
+    <string name="session_starter_organize_plan">Më ndihmo të organizoj një listë ose plan</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">Rezultati nuk u rifreskua dot</string>

@@ -22,6 +22,12 @@
     <string name="drawer_new_session">Нова сесија</string>
     <string name="drawer_start_voice_call_description">Започни гласовен повик</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Сесии</string>
+    <string name="drawer_shortcut_search">Пребарувајте сесии</string>
+    <string name="drawer_shortcut_previous">Претходна сесија</string>
+    <string name="drawer_shortcut_next">Следна сесија</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Архивирани</string>
     <string name="drawer_archived_search_placeholder">Пребарај архивирани</string>
@@ -38,7 +44,6 @@
     <string name="drawer_mark_as_unread">Означи како непрочитано</string>
     <string name="drawer_mute">Исклучи известувања</string>
     <string name="drawer_unmute">Вклучи известувања</string>
-    <string name="drawer_hide">Сокриј</string>
     <string name="drawer_unhide">Прикажи</string>
     <string name="drawer_move_up">Помести нагоре</string>
     <string name="drawer_move_down">Помести надолу</string>
@@ -142,6 +147,7 @@
         <item quantity="one">Не успеа бришењето на %1$d сесија</item>
         <item quantity="other">Не успеа бришењето на %1$d сесии</item>
     </plurals>
+    <string name="drawer_rename_session_error">Не успеа преименувањето на „%1$s“</string>
     <string name="drawer_archive_error">Не успеа архивирањето на „%1$s“</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">Не успеа архивирањето на %1$d сесија</item>

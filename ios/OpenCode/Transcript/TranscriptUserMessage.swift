@@ -11,6 +11,7 @@ nonisolated struct TranscriptUserMessage: Equatable, Sendable {
   var text: String
   var images: [OpenCodeImageAttachment]
   var files: [OpenCodeTranscriptFile]
+  var quotes: [OpenCodeQuote] = []
   /// Set while the message waits in the inbox.
   var pending: OpenCodeDelivery?
   /// The voice agent sent it on the user's behalf: a Voice message, with the
@@ -29,17 +30,18 @@ nonisolated struct TranscriptUserMessage: Equatable, Sendable {
     var text = ""
     var images: [OpenCodeImageAttachment] = []
     var files: [OpenCodeTranscriptFile] = []
+    var quotes: [OpenCodeQuote] = []
     var source: OpenCodePromptSource?
     for item in items {
       guard TranscriptEntry.promptID(for: item) == id else { return nil }
       switch item {
-      case let .userText(_, value, origin): text = value; source = origin
+      case let .userText(_, value, origin, itemQuotes): text = value; source = origin; quotes = itemQuotes ?? []
       case let .userImages(_, value): images = value
       case let .userFiles(_, value): files = value
       default: return nil
       }
     }
-    self.init(id: id, text: text, images: images, files: files, pending: nil, source: source)
+    self.init(id: id, text: text, images: images, files: files, quotes: quotes, pending: nil, source: source)
   }
 
   /// A plain pending message; compaction and notices keep their own rows.
@@ -52,6 +54,7 @@ nonisolated struct TranscriptUserMessage: Equatable, Sendable {
       files: input.files.enumerated().map { index, file in
         OpenCodeTranscriptFile(id: "\(input.id)-file-\(index)", name: file.name, mime: file.mime, path: file.path)
       } + input.input.inlineFiles,
+      quotes: input.input.quotes,
       pending: input.delivery,
       source: input.input.source
     )
@@ -59,13 +62,14 @@ nonisolated struct TranscriptUserMessage: Equatable, Sendable {
 
   init(
     id: String, text: String, images: [OpenCodeImageAttachment], files: [OpenCodeTranscriptFile],
-    pending: OpenCodeDelivery?, source: OpenCodePromptSource? = nil
+    quotes: [OpenCodeQuote] = [], pending: OpenCodeDelivery?, source: OpenCodePromptSource? = nil
   ) {
     self.id = id
     self.source = source
     self.text = text
     self.images = images
     self.files = files
+    self.quotes = quotes
     self.pending = pending
     var parsedDelegation = VoiceHandoff.parse(text)
     if parsedDelegation != nil, files.contains(where: { $0.name.hasPrefix("voice-call-") }) {
@@ -85,6 +89,27 @@ nonisolated struct TranscriptUserMessage: Equatable, Sendable {
   /// spawning a subagent. Only these reveal on arrival
   /// (`AgentMessageReveal`); what's typed or dictated here never does.
   var isFromAgent: Bool { voiceDelegation != nil || source != nil }
+
+  /// Equivalent to `TranscriptUserMessage(entry: entry)?.isFromAgent == false`
+  /// without copying attachment arrays or parsing `SharedLocation`.
+  static func isEditableUserEntry(_ entry: TranscriptEntry) -> Bool {
+    guard case let .userGroup(_, items, _) = entry, let id = entry.userMessageID else { return false }
+    var text = ""
+    var source: OpenCodePromptSource?
+    for item in items {
+      guard TranscriptEntry.promptID(for: item) == id else { return false }
+      switch item {
+      case let .userText(_, value, origin, _):
+        text = value
+        source = origin
+      case .userImages, .userFiles:
+        break
+      default:
+        return false
+      }
+    }
+    return source == nil && VoiceHandoff.parse(text) == nil
+  }
 
   /// Whether every attachment on this message can be restored to the composer
   /// without losing inline binary files whose bytes aren't retained.
@@ -190,14 +215,15 @@ struct TranscriptUserMessageView: View {
     return [message.pending?.pendingLabel, deliveryNote].compactMap { $0 }.joined(separator: ", ")
   }
 
-  /// The message's surfaces, top to bottom: images, files, a location, the bubble.
-  private enum Surface: CaseIterable { case images, files, location, bubble }
+  /// The message's surfaces, top to bottom: images, files, quotes, a location, the bubble.
+  private enum Surface: CaseIterable { case images, files, quotes, location, bubble }
 
   private var surfaces: [Surface] {
     Surface.allCases.filter { surface in
       switch surface {
       case .images: !message.images.isEmpty
       case .files: !message.files.isEmpty
+      case .quotes: !message.quotes.isEmpty
       case .location: message.location != nil
       case .bubble: !message.displayText.isEmpty
       }
@@ -227,6 +253,10 @@ struct TranscriptUserMessageView: View {
         if !message.images.isEmpty { images }
         if !message.files.isEmpty {
           TranscriptFileChips(files: message.files, onOpen: isPending ? nil : onOpenFile, trailingCorners: corners(.files))
+            .opacity(isPending ? 0.6 : 1)
+        }
+        if !message.quotes.isEmpty {
+          TranscriptQuoteCards(quotes: message.quotes, trailingCorners: corners(.quotes))
             .opacity(isPending ? 0.6 : 1)
         }
         if let location = message.location {
@@ -290,6 +320,9 @@ struct TranscriptUserMessageView: View {
         ScrollView(.horizontal) { strip }
           .scrollIndicators(.hidden)
           .defaultScrollAnchor(.trailing, for: .alignment)
+          .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.x }) { _, _ in
+            MediaCarouselVisibility.notifyScroll()
+          }
       }
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -322,6 +355,14 @@ struct TranscriptMessageRow: View {
   /// Its place in a run of user messages (`UserMessageRun`).
   var run = UserMessageRun.alone
   let send: (SessionFeature.Action) -> Void
+  @Environment(\.displayScale) private var displayScale
+
+  private var mayCollapseWhenEmpty: Bool {
+    if case .toolGroupMedia = entry { return true }
+    guard case let .single(.assistantMarkdown(_, blocks, _)) = entry else { return false }
+    let shown = blocks.filter { if case .pullRequest = $0.kind { false } else { true } }
+    return MarkdownBlocksView.mayBeEmpty(shown)
+  }
 
   private var userMessage: TranscriptUserMessage? {
     if let entry { return TranscriptUserMessage(entry: entry) }
@@ -372,7 +413,11 @@ struct TranscriptMessageRow: View {
 
   var body: some View {
     TopAnchoredRow {
-      Group {
+      CollapsibleRowInsets(
+        top: insets.top,
+        bottom: insets.bottom,
+        collapsedHeight: mayCollapseWhenEmpty ? 1 / max(displayScale, 1) : nil
+      ) {
         if let userMessage {
           let canRevertOwnMessage = entry != nil && failure == nil && deliveryNote == nil && userMessage.pending == nil && !userMessage.isFromAgent && userMessage.canRestoreToComposer && showsEditActions
           let id = userMessage.id
@@ -415,10 +460,34 @@ struct TranscriptMessageRow: View {
           TranscriptQueuedInputView(input: queued)
         }
       }
-      .padding(.top, insets.top)
-      .padding(.bottom, insets.bottom)
       .transcriptRowActions(server: server, directory: directory, send: send, onOpenFile: onOpenFile)
+      .reportsRowHeight()
     }
+  }
+}
+
+/// Applies a row's vertical insets, collapsing a media-only reply whose blocks
+/// are all hidden (0 pt) down to a single pixel so it leaves no blank gap while
+/// keeping its cell and availability watchers alive in `UICollectionView`.
+private nonisolated struct CollapsibleRowInsets: Layout {
+  var top: CGFloat
+  var bottom: CGFloat
+  var collapsedHeight: CGFloat?
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let child = subviews.first else { return .zero }
+    let own = child.sizeThatFits(.init(width: proposal.width, height: nil))
+    if let collapsedHeight, own.height < 0.5 {
+      return CGSize(width: proposal.width ?? own.width, height: collapsedHeight)
+    }
+    return CGSize(width: own.width, height: max(0, own.height + top + bottom))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard let child = subviews.first else { return }
+    let own = child.sizeThatFits(.init(width: proposal.width, height: nil))
+    let y = (collapsedHeight != nil && own.height < 0.5) ? bounds.minY : bounds.minY + top
+    child.place(at: CGPoint(x: bounds.minX, y: y), proposal: .init(width: proposal.width, height: nil))
   }
 }
 
@@ -681,8 +750,6 @@ enum UserBubbleFold {
   struct Metrics: Equatable {
     var lineHeight: CGFloat
 
-    init(lineHeight: CGFloat) { self.lineHeight = lineHeight }
-
     init(dynamicTypeSize: DynamicTypeSize) {
       let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
       lineHeight = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).lineHeight
@@ -744,23 +811,33 @@ private struct UserBubbleFoldView<Content: View, Control: View>: View {
     }
   }
 
+  @ViewBuilder
   private var clipped: some View {
-    // Laid out whole and cut, so the last lines fade out mid-sentence
-    // rather than ending on an ellipsis.
-    content
-      .fixedSize(horizontal: false, vertical: true)
-      .frame(height: fold.isExpanded ? nil : metrics.folded, alignment: .top)
-      .clipped()
-      .mask {
-        VStack(spacing: 0) {
-          Color.black
-          LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
-            .frame(height: fold.isExpanded ? 0 : UserBubbleFold.fade)
+    if fold.isExpanded {
+      // Skip the fade mask once open so tall bubbles avoid a full-height
+      // offscreen mask pass.
+      content
+        .fixedSize(horizontal: false, vertical: true)
+        .transition(.identity)
+    } else {
+      // Laid out whole and cut, so the last lines fade out mid-sentence
+      // rather than ending on an ellipsis.
+      content
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(height: metrics.folded, alignment: .top)
+        .clipped()
+        .mask {
+          VStack(spacing: 0) {
+            Color.black
+            LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+              .frame(height: UserBubbleFold.fade)
+          }
         }
-      }
-      // Touches end at the cut too: the whole text, laid out beneath it,
-      // would otherwise take them over Show More.
-      .contentShape(.rect)
+        // Touches end at the cut too: the whole text, laid out beneath it,
+        // would otherwise take them over Show More.
+        .contentShape(.rect)
+        .transition(.identity)
+    }
   }
 }
 

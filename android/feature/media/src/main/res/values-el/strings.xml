@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">Εμφάνιση προεπισκόπησης</string>
     <string name="media_file_show_source_description">Εμφάνιση πηγαίου κώδικα</string>
+    <string name="media_file_markdown_too_large">Εμφάνιση πηγαίου κώδικα — αυτό το αρχείο είναι πολύ μεγάλο ή περίπλοκο για προεπισκόπηση</string>
     <string name="media_file_unwrap_lines_description">Χωρίς αναδίπλωση γραμμών</string>
     <string name="media_file_wrap_lines_description">Αναδίπλωση γραμμών</string>
     <string name="media_file_start_pip_description">Έναρξη εικόνας σε εικόνα</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">Λήψη για κοινοποίηση</string>
     <string name="media_file_confirm_large_message">Το αρχείο έχει μέγεθος %1$s. Να γίνει λήψη για προβολή σε αυτή τη συσκευή;</string>
     <string name="media_file_download">Λήψη</string>
+    <string name="media_file_save_to_downloads">Αποθήκευση στις λήψεις</string>
+    <string name="media_file_saved_to_downloads">Αποθηκεύτηκε στις λήψεις</string>
+    <string name="media_file_save_failed">Αδυναμία αποθήκευσης του αρχείου στις λήψεις.</string>
     <string name="media_file_open_in_another_app">Άνοιγμα σε άλλη εφαρμογή</string>
     <string name="media_file_no_app_message">Καμία εφαρμογή σε αυτή τη συσκευή δεν μπορεί να ανοίξει το αρχείο. Κοινοποιήστε το για να το αποθηκεύσετε ή να το στείλετε αλλού.</string>
     <string name="media_file_pdf_page_description">Σελίδα %1$d από %2$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">Ο διακομιστής έστειλε μη αναμενόμενη απάντηση.</string>
     <string name="media_file_error_over_limit">Το αρχείο υπερβαίνει το όριο μεγέθους λήψης.</string>
     <string name="media_file_error_size_unknown">Ο διακομιστής δεν ανέφερε το μέγεθος του συνημμένου.</string>
+    <string name="media_file_error_cancelled">Η λήψη ακυρώθηκε.</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">Λήψεις</string>
     <string name="media_file_downloading">Λήψη…</string>
     <string name="media_file_downloading_size">Λήψη %1$s</string>
     <string name="media_file_downloading_progress">Λήψη %1$s από %2$s</string>
@@ -103,6 +109,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">Άνοιγμα %1$s</string>
+    <string name="media_inline_audio_error">Αδυναμία αναπαραγωγής ήχου</string>
+    <string name="media_inline_audio_format">Ήχος</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">Επιστροφή στη συνεδρία</string>

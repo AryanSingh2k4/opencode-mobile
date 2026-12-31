@@ -2,6 +2,7 @@ package ai.opencode.feature.drawer
 
 import ai.opencode.core.dependencies.DateClient
 import ai.opencode.core.dependencies.withDependencies
+import ai.opencode.core.sharing.OpenAtLaunch
 import ai.opencode.core.sharing.SharedKeys
 import ai.opencode.core.testing.TestIsolationRule
 import ai.opencode.feature.composer.DictationFeature
@@ -16,6 +17,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.time.Duration
 import java.time.Instant
 
 /** Coming back after `HomeFeature.newSessionAfterAway` opens a new session; a shorter absence returns to the session that was open. */
@@ -29,6 +31,7 @@ class HomeFeatureTestsNewSessionAfterAway {
         val server = OpenCodeServer(url = "https://saved.example", username = "", password = "")
         val session = OpenCodeSession(id = "ses_open", serverTitle = "Open", projectID = "p", directory = "/p", updatedAt = Instant.now())
         h.setShared(SharedKeys.lastViewedSessionIDs, mapOf(server.persistenceID to session.id))
+        h.setShared(SharedKeys.openAtLaunchChoices, mapOf(server.persistenceID to OpenAtLaunch.NewSession))
         val state = h.state { HomeFeature.State(server, snapshot(listOf(session))) }
         return state to session
     }
@@ -46,6 +49,13 @@ class HomeFeatureTestsNewSessionAfterAway {
         assertTrue(state.sessionDetail?.isDraft == true)
         assertNull(h.shared(SharedKeys.appLeftAt))
         assertEquals("Last Viewed still names it", session.id, state.lastViewedSessionIDs[state.server.persistenceID])
+    }
+
+    @Test
+    fun comingBackWithinAnHourReturnsToTheSession() = homeTest { h ->
+        var (state, session) = homeShowingSession(h)
+        state = h.state { state.appLeft(leftAt).returnedToApp(leftAt + Duration.ofMinutes(45)) }
+        assertEquals(session, state.sessionDetail?.session)
     }
 
     @Test

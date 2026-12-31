@@ -1,7 +1,6 @@
 import ComposableArchitecture
 import Foundation
 import Synchronization
-import SwiftUI
 import UIKit
 
 nonisolated enum MediaReferenceLoadResult: Equatable, Sendable {
@@ -9,7 +8,7 @@ nonisolated enum MediaReferenceLoadResult: Equatable, Sendable {
   /// The server answered 404 (blob missing or released).
   case unavailable
   /// Transport or server error after `NetworkRetry` exhausted its GET policy.
-  case failed(String)
+  case failed
 }
 
 /// Whether the server still has a blob, asked without its bytes.
@@ -28,6 +27,17 @@ nonisolated struct MediaReferenceClient: Sendable {
   var probe: @Sendable (_ server: OpenCodeServer, _ hash: String) async -> MediaReferenceProbeResult = { _, _ in
     .unavailable
   }
+  /// The original's bytes, if the phone has them: never a smaller copy, and never the network.
+  var stored: @Sendable (_ hash: String) async -> Data? = { _ in nil }
+  /// The original for the viewer, Save, Share and dragging. Goes on where a cut left it; cancelling stops it.
+  var original: @Sendable (_ server: OpenCodeServer, _ hash: String) async -> MediaReferenceLoadResult = { _, _ in .unavailable }
+  /// The size the server gave for an image that isn't here.
+  var noteSize: @Sendable (_ hash: String, _ size: CGSize) -> Void = { _, _ in }
+  /// No message shows it any more.
+  var forget: @Sendable (_ server: OpenCodeServer, _ hash: String) async -> Void = { _, _ in }
+  /// Synchronous memory-only display pixel size (EXIF orientation applied),
+  /// backed by a lazily warmed disk cache that survives memory eviction.
+  var cachedSize: @Sendable (_ hash: String) -> CGSize? = { _ in nil }
 
   func isUnavailable(_ server: OpenCodeServer? = nil, hash: String) -> Bool {
     isUnavailable(server, hash)
@@ -61,6 +71,10 @@ nonisolated extension MediaReferenceClient: DependencyKey {
     ))
   }
 
+  static func warmLiveSizes() {
+    MediaReferenceLoader.shared.warmSizes()
+  }
+
   init(loader: MediaReferenceLoader) {
     self.init(
       cachedData: { loader.cachedData($0) },
@@ -70,7 +84,12 @@ nonisolated extension MediaReferenceClient: DependencyKey {
       },
       probe: { server, hash in
         await loader.probe(server: server, hash: hash)
-      }
+      },
+      stored: { await loader.stored($0) },
+      original: { await loader.original(server: $0, hash: $1) },
+      noteSize: { loader.noteSize($1, for: $0) },
+      forget: { await loader.forget(server: $0, hash: $1) },
+      cachedSize: { loader.cachedSize($0) }
     )
   }
 }
@@ -110,7 +129,9 @@ actor MediaReferenceLoader: CoalescedLoaderActor {
     var present: Set<UnavailableKey> = []
   }
 
-  nonisolated static let maxMemoryBytes = 48 * 1024 * 1024
+  /// Bytes only until they're decoded or handed on: pixels have a cache of
+  /// their own, and the disk tier keeps the rest.
+  nonisolated static let maxMemoryBytes = 16 * 1024 * 1024
   nonisolated static let maxMemoryEntries = 64
   nonisolated static let maxBlobBytes = 25 * 1024 * 1024
   /// The disk tier's budget. Past it, least recently used blobs go until a
@@ -119,15 +140,20 @@ actor MediaReferenceLoader: CoalescedLoaderActor {
   nonisolated static let maxDiskBytes = 256 * 1024 * 1024
 
   fileprivate static let shared = MediaReferenceLoader(
-    directory: URL.cachesDirectory.appending(component: "media-references", directoryHint: .isDirectory)
+    directory: URL.cachesDirectory.appending(component: "media-references", directoryHint: .isDirectory),
+    persistsSizes: !LabTranscriptDiskCache.isDisabled
   )
 
   nonisolated private let directory: URL?
   private let fetch: Fetch
   private let probeFetch: Probe
+  private let originals = CoalescedReadQueue<MediaReferenceLoadResult, Int>()
+  /// Those that were cut off or left, the last one at the end.
+  private var downloads: [(hash: String, download: BlobDownload)] = []
   nonisolated let maxDiskBytes: Int
   nonisolated private let memory = Mutex(MemoryState())
-  nonisolated private let memoryWarning = Mutex<(center: NotificationCenter, token: any NSObjectProtocol)?>(nil)
+  nonisolated private let sizes: AgentImageSizeCache
+  nonisolated private let memoryWarning = MemoryWarningObserver()
   var inFlight: [String: Task<MediaReferenceLoadResult, Never>] = [:]
   /// Bytes on disk, counted once from metadata, then kept by writes.
   private var diskBytes: Int?
@@ -135,6 +161,7 @@ actor MediaReferenceLoader: CoalescedLoaderActor {
   init(
     directory: URL?,
     maxDiskBytes: Int = MediaReferenceLoader.maxDiskBytes,
+    persistsSizes: Bool = false,
     fetch: @escaping Fetch = MediaReferenceLoader.liveFetch,
     probe: @escaping Probe = MediaReferenceLoader.liveProbe,
     notificationCenter: NotificationCenter = .default
@@ -143,30 +170,48 @@ actor MediaReferenceLoader: CoalescedLoaderActor {
     self.maxDiskBytes = maxDiskBytes
     self.fetch = fetch
     self.probeFetch = probe
+    self.sizes = AgentImageSizeCache(url: persistsSizes ? directory?.appending(component: "sizes.json") : nil)
     // A memory warning drops the blobs held in memory; the disk tier stays.
-    memoryWarning.withLock { observer in
-      let token = notificationCenter.addObserver(
-        forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
-      ) { [weak self] _ in
-        self?.purgeMemory()
-      }
-      observer = (notificationCenter, token)
-    }
+    memoryWarning.start(center: notificationCenter) { [weak self] in self?.purgeMemory() }
   }
 
-  deinit {
-    memoryWarning.withLock { observer in
-      if let observer { observer.center.removeObserver(observer.token) }
-    }
+  /// Reads persisted display pixel dimensions off the main thread, once.
+  @discardableResult
+  nonisolated func warmSizes() -> Task<Void, Never>? {
+    sizes.warm()
   }
 
-  /// Per-server 404s are kept: they're tiny and would only be fetched again.
+  /// Synchronous in-memory display pixel size lookup (EXIF orientation applied).
+  nonisolated func cachedSize(_ rawHash: String) -> CGSize? {
+    let hash = rawHash.lowercased()
+    guard OpenCodeMediaReference.isValidHash(hash) else { return nil }
+    return sizes.size(for: Self.sizeKey(hash))
+  }
+
+  nonisolated private static func sizeKey(_ hash: String) -> AgentImagePreviews.Key {
+    AgentImagePreviews.Key(server: "media", path: hash)
+  }
+
+  nonisolated private func recordSizeIfNeeded(hash: String, data: Data) {
+    let key = Self.sizeKey(hash)
+    guard sizes.size(for: key) == nil,
+          let size = ImageDownsampling.displayPixelSize(of: data) else { return }
+    sizes.store(size, for: key)
+  }
+
+  /// Per-server 404s and image sizes are kept: they're tiny and avoid redundant fetches or square placeholders.
   nonisolated func purgeMemory() {
     memory.withLock { state in
       state.entries = [:]
       state.order = []
       state.totalBytes = 0
     }
+    Task { await dropDownloads() }
+  }
+
+  /// What cut originals hold, or one's.
+  private func dropDownloads(of hash: String? = nil) {
+    downloads.removeAll { hash == nil || $0.hash == hash }
   }
 
   nonisolated static func shortHash(_ hash: String) -> String {
@@ -227,6 +272,7 @@ actor MediaReferenceLoader: CoalescedLoaderActor {
 
     if let data = readDisk(hash) {
       storeMemory(hash: hash, data: data)
+      recordSizeIfNeeded(hash: hash, data: data)
       AppLog.network.info("Media ref \(prefix): cache hit (disk, \(data.count) bytes, status 200)")
       return .loaded(data)
     }
@@ -271,6 +317,67 @@ actor MediaReferenceLoader: CoalescedLoaderActor {
     }
   }
 
+  func stored(_ rawHash: String) -> Data? {
+    let hash = rawHash.lowercased()
+    guard OpenCodeMediaReference.isValidHash(hash) else { return nil }
+    if let data = cachedData(hash) { return data }
+    guard let data = readDisk(hash) else { return nil }
+    storeMemory(hash: hash, data: data)
+    recordSizeIfNeeded(hash: hash, data: data)
+    return data
+  }
+
+  func original(server: OpenCodeServer, hash rawHash: String) async -> MediaReferenceLoadResult {
+    let hash = rawHash.lowercased()
+    guard OpenCodeMediaReference.isValidHash(hash) else { return .unavailable }
+    if let data = stored(hash) { return .loaded(data) }
+    if isUnavailable(server: server, hash) { return .unavailable }
+    let outcome = try? await originals.load("\(server.persistenceID)|\(hash)", report: { _ in }) { [weak self] _ in
+      await self?.download(server: server, hash: hash) ?? .failed
+    }
+    return outcome ?? .failed
+  }
+
+  private func download(server: OpenCodeServer, hash: String) async -> MediaReferenceLoadResult {
+    let prefix = Self.shortHash(hash)
+    let download = downloads.first { $0.hash == hash }?.download ?? BlobDownload()
+    downloads.removeAll { $0.hash == hash }
+    downloads = downloads.suffix(1) + [(hash, download)]
+    do throws(OpenCodeClientError) {
+      let data = try await download.bytes(server: server, hash: hash)
+      downloads.removeAll { $0.hash == hash }
+      storeMemory(hash: hash, data: data)
+      recordSizeIfNeeded(hash: hash, data: data)
+      writeDisk(hash: hash, data: data)
+      AppLog.network.info("Media ref \(prefix): original (\(data.count) bytes)")
+      return .loaded(data)
+    } catch {
+      let statusSummary = error.statusCode.map { "HTTP \($0)" } ?? OpenCodeClient.logDescription(error)
+      AppLog.network.notice("Media ref \(prefix): original failed (\(statusSummary), \(download.held.count) bytes kept)")
+      guard error.statusCode == 404 else { return .failed }
+      forget(server: server, hash: hash)
+      return .unavailable
+    }
+  }
+
+  nonisolated func noteSize(_ size: CGSize, for rawHash: String) {
+    let hash = rawHash.lowercased()
+    guard OpenCodeMediaReference.isValidHash(hash), size.width > 0, size.height > 0, sizes.size(for: Self.sizeKey(hash)) == nil else { return }
+    sizes.store(size, for: Self.sizeKey(hash))
+  }
+
+  func forget(server: OpenCodeServer, hash rawHash: String) {
+    let hash = rawHash.lowercased()
+    guard OpenCodeMediaReference.isValidHash(hash) else { return }
+    dropDownloads(of: hash)
+    memory.withLock { state in
+      if let data = state.entries.removeValue(forKey: hash) { state.totalBytes -= data.count }
+      state.order.removeAll { $0 == hash }
+    }
+    if let directory { Self.remove(directory.appending(component: "\(hash).blob")) }
+    markUnavailable(serverID: server.persistenceID, hash: hash)
+  }
+
   private func resolve(server: OpenCodeServer, hash: String) async -> MediaReferenceLoadResult {
     let prefix = Self.shortHash(hash)
     let unavailableKey = UnavailableKey(serverID: server.persistenceID, hash: hash)
@@ -283,6 +390,7 @@ actor MediaReferenceLoader: CoalescedLoaderActor {
     }
     if let data = readDisk(hash) {
       storeMemory(hash: hash, data: data)
+      recordSizeIfNeeded(hash: hash, data: data)
       AppLog.network.info("Media ref \(prefix): cache hit (disk, \(data.count) bytes, status 200)")
       return .loaded(data)
     }
@@ -291,9 +399,10 @@ actor MediaReferenceLoader: CoalescedLoaderActor {
       let response = try await fetch(server, hash)
       guard response.data.count <= Self.maxBlobBytes else {
         AppLog.network.notice("Media ref \(prefix): HTTP \(response.statusCode) (\(response.data.count) bytes exceeds limit, cache miss)")
-        return .failed("Couldn’t load media")
+        return .failed
       }
       storeMemory(hash: hash, data: response.data)
+      recordSizeIfNeeded(hash: hash, data: response.data)
       writeDisk(hash: hash, data: response.data)
       AppLog.network.info("Media ref \(prefix): HTTP \(response.statusCode) (\(response.data.count) bytes, cache miss)")
       return .loaded(response.data)
@@ -305,7 +414,7 @@ actor MediaReferenceLoader: CoalescedLoaderActor {
       }
       let statusSummary = error.statusCode.map { "HTTP \($0)" } ?? OpenCodeClient.logDescription(error)
       AppLog.network.notice("Media ref \(prefix): failed (\(statusSummary), 0 bytes, cache miss)")
-      return .failed(error.message)
+      return .failed
     }
   }
 
@@ -367,7 +476,7 @@ actor MediaReferenceLoader: CoalescedLoaderActor {
     let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
     let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))) ?? []
     let blobs = files.compactMap { url -> (url: URL, bytes: Int, used: Date)? in
-      guard let values = try? url.resourceValues(forKeys: keys) else { return nil }
+      guard url.pathExtension == "blob", let values = try? url.resourceValues(forKeys: keys) else { return nil }
       return (url, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast)
     }
     var total = blobs.reduce(0) { $0 + $1.bytes }
@@ -505,21 +614,139 @@ nonisolated enum MediaReferenceResolver {
     return cachedData(attachment.mediaHash)
   }
 
+  /// Distinct cache keys per size bucket so 640 px mosaic tile thumbnails
+  /// (`"thumb-tile:"`) never overwrite or pollute standard 1,600 px thumbnails
+  /// (`"thumb:"`) used by lone images and `FullscreenViewer`.
+  static func thumbnailCacheKey(
+    id: String,
+    mediaHash: String?,
+    maxLongEdge: Int = ImageDownsampling.thumbnailLongEdge
+  ) -> String {
+    let base = CachedImage.cacheKey(id: id, mediaHash: mediaHash)
+    if maxLongEdge == ImageDownsampling.thumbnailLongEdge {
+      return "thumb:" + base
+    }
+    if maxLongEdge == ImageDownsampling.mosaicThumbnailLongEdge {
+      return "thumb-tile:" + base
+    }
+    return "thumb-\(maxLongEdge):" + base
+  }
+
+  static func thumbnailClampLongEdge(for maxLongEdge: Int) -> Int? {
+    maxLongEdge < ImageDownsampling.thumbnailLongEdge ? ImageDownsampling.thumbnailLongEdge : nil
+  }
+
+  /// Cache-only thumbnail lookup. Never decodes image bytes on the caller's thread.
+  static func cachedThumbnail(
+    id: String,
+    mediaHash: String?,
+    maxLongEdge: Int = ImageDownsampling.thumbnailLongEdge
+  ) -> UIImage? {
+    @Dependency(\.transcriptImageCache) var cache
+    return cache.image(forKey: thumbnailCacheKey(id: id, mediaHash: mediaHash, maxLongEdge: maxLongEdge))
+  }
+
+  static func cachedThumbnail(
+    for attachment: OpenCodeImageAttachment,
+    maxLongEdge: Int = ImageDownsampling.thumbnailLongEdge
+  ) -> UIImage? {
+    cachedThumbnail(id: attachment.id, mediaHash: attachment.mediaHash, maxLongEdge: maxLongEdge)
+  }
+
+  /// Images that are dark ink on nothing, judged once as they're decoded.
+  private static let darkInk = Mutex(RecencyMap<String, Bool>())
+
+  /// Whether `attachment` needs a light backing on a dark page; memory only.
+  static func hasDarkInk(_ attachment: OpenCodeImageAttachment) -> Bool {
+    let key = CachedImage.cacheKey(id: attachment.id, mediaHash: attachment.mediaHash)
+    return darkInk.withLock { $0.value(forKey: key) } ?? false
+  }
+
+  static func noteInk(of image: UIImage, id: String, mediaHash: String?) {
+    let isDark = ImageDownsampling.hasDarkTransparentInk(image)
+    darkInk.withLock { known in
+      known.set(isDark, forKey: CachedImage.cacheKey(id: id, mediaHash: mediaHash))
+      while known.count > DecodedImageCache.defaultHeaderSizeLimit { known.removeOldest() }
+    }
+  }
+
+  /// Display pixel size read from image headers only (EXIF orientation applied),
+  /// never decompressing pixels or inserting into the decoded-pixel budget.
+  /// Consults `MediaReferenceClient.cachedSize` first for `media:` references so
+  /// revisited or evicted blobs resolve in O(1) from memory without disk I/O.
+  static func headerPixelSize(id: String, data: Data, mediaHash: String?) -> CGSize? {
+    if data.isEmpty, let mediaHash {
+      @Dependency(\.mediaReferenceClient) var client
+      if let remembered = client.cachedSize(mediaHash) { return remembered }
+    }
+    let resolved = data.isEmpty ? cachedData(mediaHash) : data
+    guard let resolved, !resolved.isEmpty else { return nil }
+    @Dependency(\.transcriptImageCache) var cache
+    let key = "header:\(CachedImage.cacheKey(id: id, mediaHash: mediaHash))#\(resolved.count)"
+    if let hit = cache.headerSize(forKey: key) { return hit }
+    guard let size = ImageDownsampling.displayPixelSize(of: resolved) else { return nil }
+    cache.insertHeaderSize(size, forKey: key)
+    return size
+  }
+
+  static func headerPixelSize(for attachment: OpenCodeImageAttachment) -> CGSize? {
+    headerPixelSize(id: attachment.id, data: attachment.data, mediaHash: attachment.mediaHash)
+  }
+
   /// An inline thumbnail (`ImageDownsampling.thumbnail`) from the shared
   /// cache, else decoded from bytes already in memory; nil while they load.
   /// The viewer, Save and Share decode the original (`CachedImage.decoded`).
-  static func thumbnail(id: String, data: Data, mediaHash: String?) -> UIImage? {
+  static func thumbnail(
+    id: String,
+    data: Data,
+    mediaHash: String?,
+    maxLongEdge: Int = ImageDownsampling.thumbnailLongEdge
+  ) -> UIImage? {
     @Dependency(\.transcriptImageCache) var cache
-    let key = "thumb:" + CachedImage.cacheKey(id: id, mediaHash: mediaHash)
+    let key = thumbnailCacheKey(id: id, mediaHash: mediaHash, maxLongEdge: maxLongEdge)
     if let hit = cache.image(forKey: key) { return hit }
     let resolved = data.isEmpty ? cachedData(mediaHash) : data
-    guard let resolved, !resolved.isEmpty, let image = ImageDownsampling.thumbnail(resolved) else { return nil }
+    guard let resolved, !resolved.isEmpty,
+          let image = ImageDownsampling.thumbnail(
+            resolved,
+            maxLongEdge: maxLongEdge,
+            clampLongEdge: thumbnailClampLongEdge(for: maxLongEdge)
+          )
+    else { return nil }
     cache.insert(image, forKey: key)
     return image
   }
 
-  static func thumbnail(for attachment: OpenCodeImageAttachment) -> UIImage? {
-    thumbnail(id: attachment.id, data: attachment.data, mediaHash: attachment.mediaHash)
+  static func thumbnail(
+    for attachment: OpenCodeImageAttachment,
+    maxLongEdge: Int = ImageDownsampling.thumbnailLongEdge
+  ) -> UIImage? {
+    thumbnail(id: attachment.id, data: attachment.data, mediaHash: attachment.mediaHash, maxLongEdge: maxLongEdge)
+  }
+
+  /// Decodes and caches a thumbnail off the main actor under the cache's
+  /// bounded concurrency limiter, skipping work when cancelled.
+  @concurrent
+  static func decodeThumbnail(
+    id: String,
+    data: Data,
+    mediaHash: String?,
+    maxLongEdge: Int = ImageDownsampling.thumbnailLongEdge
+  ) async -> UIImage? {
+    guard !data.isEmpty, !Task.isCancelled else { return nil }
+    @Dependency(\.transcriptImageCache) var cache
+    let key = thumbnailCacheKey(id: id, mediaHash: mediaHash, maxLongEdge: maxLongEdge)
+    if let hit = cache.image(forKey: key) { return hit }
+    let clamp = thumbnailClampLongEdge(for: maxLongEdge)
+    return await cache.decodeLimiter.withSlot {
+      if let hit = cache.image(forKey: key) { return hit }
+      guard !Task.isCancelled,
+            let image = ImageDownsampling.thumbnail(data, maxLongEdge: maxLongEdge, clampLongEdge: clamp)
+      else { return nil }
+      noteInk(of: image, id: id, mediaHash: mediaHash)
+      cache.insert(image, forKey: key)
+      return image
+    }
   }
 
   /// What the viewer opens a page on, at once: the cached original, else the
@@ -534,12 +761,17 @@ nonisolated enum MediaReferenceResolver {
     }
     @Dependency(\.transcriptImageCache) var cache
     if let hit = cache.image(forKey: CachedImage.cacheKey(id: id, mediaHash: mediaHash)) { return (hit, nil) }
+    if let hit = cachedThumbnail(id: id, mediaHash: mediaHash) { return (hit, hit.scale < 1 ? data : nil) }
+    if let tile = cachedThumbnail(id: id, mediaHash: mediaHash, maxLongEdge: ImageDownsampling.mosaicThumbnailLongEdge) {
+      return (tile, tile.scale < 1 ? data : nil)
+    }
     guard let image = thumbnail(id: id, data: data, mediaHash: mediaHash) else { return mediaHash == nil ? nil : (nil, nil) }
     return (image, image.scale < 1 ? data : nil)
   }
 
-  /// A viewer page's original, decoded off the main actor so it draws
-  /// without decompressing at commit: from `data`, else the `media:` blob.
+  /// A viewer page's original, at most `ImageDownsampling.viewerMaxPixels`,
+  /// decoded off the main actor so it draws without decompressing at commit:
+  /// from `data`, else the `media:` blob.
   @concurrent
   static func original(data: Data, mediaHash: String?, server: OpenCodeServer?) async -> UIImage? {
     var bytes = data
@@ -552,7 +784,7 @@ nonisolated enum MediaReferenceResolver {
       }
     }
     guard !bytes.isEmpty, !Task.isCancelled else { return nil }
-    return UIImage(data: bytes).map { $0.preparingForDisplay() ?? $0 }
+    return ImageDownsampling.viewerImage(data: bytes)
   }
 
   @MainActor
@@ -582,15 +814,40 @@ nonisolated enum MediaReferenceResolver {
   @concurrent
   static func loadImage(
     server: OpenCodeServer?,
-    attachment: OpenCodeImageAttachment
+    attachment: OpenCodeImageAttachment,
+    maxLongEdge: Int = ImageDownsampling.thumbnailLongEdge,
+    preview: MediaPreviewRequest = MediaPreviewRequest()
   ) async -> Result<UIImage, MediaAttachmentFailure> {
     if attachment.isUnavailable { return .failure(.unavailable) }
-    if let image = thumbnail(for: attachment) { return .success(image) }
+    if let hit = cachedThumbnail(for: attachment, maxLongEdge: maxLongEdge) { return .success(hit) }
+    guard !Task.isCancelled else { return .failure(.failed) }
+    if let resolved = resolvedData(for: attachment), !resolved.isEmpty {
+      guard let image = await decodeThumbnail(
+        id: attachment.id,
+        data: resolved,
+        mediaHash: attachment.mediaHash,
+        maxLongEdge: maxLongEdge
+      ) else {
+        return .failure(.failed)
+      }
+      return .success(image)
+    }
     guard let server, let hash = attachment.mediaHash else { return .failure(.unavailable) }
+    if usesPreviews(hash, server: server),
+       let result = await loadPreview(server: server, hash: hash, attachment: attachment, maxLongEdge: maxLongEdge, request: preview) {
+      return result
+    }
     @Dependency(\.mediaReferenceClient) var client
     switch await client.load(server, hash: hash) {
     case let .loaded(data):
-      guard let image = thumbnail(id: attachment.id, data: data, mediaHash: hash) else {
+      guard !Task.isCancelled,
+            let image = await decodeThumbnail(
+              id: attachment.id,
+              data: data,
+              mediaHash: hash,
+              maxLongEdge: maxLongEdge
+            )
+      else {
         return .failure(.failed)
       }
       return .success(image)
@@ -601,360 +858,3 @@ nonisolated enum MediaReferenceResolver {
     }
   }
 }
-
-nonisolated enum MediaAttachmentFailure: Error, Equatable, Sendable {
-  case unavailable
-  case failed
-}
-
-nonisolated struct MediaAttachmentRetryState: Equatable, Sendable {
-  var failure: MediaAttachmentFailure?
-  var attempt = 0
-
-  var isTransientFailure: Bool {
-    failure == .failed
-  }
-
-  mutating func beginLoad() {
-    failure = nil
-  }
-
-  mutating func retry() {
-    failure = nil
-    attempt += 1
-  }
-}
-
-/// Shown when a `media:<hash>` reference answers 404 or arrives as the
-/// server's `[media unavailable: <name> (<mime>)]` placeholder.
-struct MediaAttachmentUnavailableView: View {
-  var name: String?
-  var compact = false
-  var onRetry: (() -> Void)? = nil
-  var isTransientFailure = false
-
-  private var displayTitle: String {
-    if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-      return name
-    }
-    return "Image"
-  }
-
-  private var subtitle: String {
-    isTransientFailure ? "Couldn’t load image" : "Media unavailable"
-  }
-
-  var body: some View {
-    if compact {
-      ZStack {
-        Color(.secondarySystemBackground)
-        Image(systemName: "photo.badge.exclamationmark")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .accessibilityHidden(true)
-      }
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(displayTitle)
-      .accessibilityValue(subtitle)
-      .accessibilityIdentifier("media-unavailable")
-    } else {
-      let content = VStack(spacing: 6) {
-        Image(systemName: isTransientFailure ? "arrow.clockwise" : "photo.badge.exclamationmark")
-          .font(.title3)
-          .foregroundStyle(.secondary)
-          .accessibilityHidden(true)
-        Text(displayTitle)
-          .font(.caption.weight(.medium))
-          .foregroundStyle(.primary)
-          .lineLimit(1)
-          .truncationMode(.middle)
-        Text(subtitle)
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-      }
-      .padding(10)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(Color(.secondarySystemBackground))
-      if let onRetry, isTransientFailure {
-        Button(action: onRetry) { content }
-          .buttonStyle(.plain)
-          .accessibilityElement(children: .ignore)
-          .accessibilityLabel(displayTitle)
-          .accessibilityValue(subtitle)
-          .accessibilityHint("Tries again")
-          .accessibilityIdentifier("media-unavailable")
-      } else {
-        content
-          .accessibilityElement(children: .ignore)
-          .accessibilityLabel(displayTitle)
-          .accessibilityValue(subtitle)
-          .accessibilityIdentifier("media-unavailable")
-      }
-    }
-  }
-}
-
-/// Renders one image attachment in a user message strip: inline bytes, a
-/// `media:<hash>` reference loaded through `MediaReferenceClient`, or a
-/// clear unavailable state on 404 / `[media unavailable: ...]`.
-struct UserImageAttachmentTile: View {
-  let messageID: String
-  let images: [OpenCodeImageAttachment]
-  let attachment: OpenCodeImageAttachment
-  let index: Int
-  let side: CGFloat
-  let corners: UserSurfaceCorners
-  let isPending: Bool
-  let isZoomHidden: Bool
-  let onPreviewImage: (TranscriptImagePreview) -> Void
-
-  @Environment(\.transcriptDragContext) private var dragContext
-  @State private var loadedImage: UIImage?
-  @State private var retryState = MediaAttachmentRetryState()
-
-  private var resolvedImage: UIImage? {
-    loadedImage ?? MediaReferenceResolver.thumbnail(for: attachment)
-  }
-
-  private var isUnavailable: Bool {
-    attachment.isUnavailable
-      || retryState.failure == .unavailable
-      || MediaReferenceResolver.isUnavailable(attachment, server: dragContext.server)
-  }
-
-  var body: some View {
-    let shape = corners.shape(radius: TranscriptMetrics.cardCornerRadius)
-    if let image = resolvedImage, !isUnavailable {
-      let dragData = MediaReferenceResolver.resolvedData(for: attachment)
-      Button {
-        if let preview = TranscriptImagePreview(
-          attachments: images,
-          selectedID: attachment.id,
-          label: "Attached image",
-          server: dragContext.server
-        ) {
-          onPreviewImage(preview)
-        }
-      } label: {
-        Image(uiImage: image)
-          .resizable()
-          .scaledToFill()
-          .opacity(isZoomHidden ? 0 : 1) // tap-target: ok full-screen media zooms out of this image; it's back when the viewer closes
-          .frame(width: side, height: side)
-          .clipShape(shape)
-          .mediaZoomSource(id: attachment.id, cornerRadius: TranscriptMetrics.cardCornerRadius)
-          .background(SendLandingProbe(itemID: SendLandingProbe.imageID(messageID, index: index)).accessibilityHidden(true))
-      }
-      .buttonStyle(.plain)
-      .disabled(isPending)
-      .transcriptDragSource(
-        isPending || dragData == nil
-          ? nil
-          : .imageAttachment(id: attachment.id, data: dragData!, name: attachment.name ?? "image-\(index + 1)"),
-        cornerRadius: TranscriptMetrics.cardCornerRadius
-      )
-      .accessibilityLabel(images.count == 1 ? "Open attached image" : "Open attached image \(index + 1) of \(images.count)")
-    } else if isUnavailable {
-      MediaAttachmentUnavailableView(name: attachment.name)
-        .frame(width: side, height: side)
-        .clipShape(shape)
-        .background(SendLandingProbe(itemID: SendLandingProbe.imageID(messageID, index: index)).accessibilityHidden(true))
-    } else if retryState.isTransientFailure {
-      MediaAttachmentUnavailableView(name: attachment.name, onRetry: { retryState.retry() }, isTransientFailure: true)
-        .frame(width: side, height: side)
-        .clipShape(shape)
-        .background(SendLandingProbe(itemID: SendLandingProbe.imageID(messageID, index: index)).accessibilityHidden(true))
-    } else {
-      ZStack {
-        Color(.secondarySystemBackground)
-        ProgressView().controlSize(.small)
-      }
-      .frame(width: side, height: side)
-      .clipShape(shape)
-      .background(SendLandingProbe(itemID: SendLandingProbe.imageID(messageID, index: index)).accessibilityHidden(true))
-      .task(id: "\(dragContext.server?.persistenceID ?? "")|\(attachment.mediaHash ?? attachment.id)#\(retryState.attempt)") {
-        retryState.beginLoad()
-        switch await MediaReferenceResolver.loadImage(server: dragContext.server, attachment: attachment) {
-        case let .success(image):
-          loadedImage = image
-        case let .failure(reason):
-          retryState.failure = reason
-        }
-      }
-    }
-  }
-}
-
-/// One tile in `ToolImageMosaic`, supporting inline bytes, `media:<hash>`
-/// references, and unavailable placeholders.
-struct ToolImageMosaicTile: View {
-  let attachment: OpenCodeImageAttachment
-  let initialImage: UIImage?
-  let index: Int
-  let total: Int
-  let onPreview: (String) -> Void
-  /// The loaded image's size, for the mosaic to lay out its shape.
-  var onLoad: (CGSize) -> Void = { _ in }
-
-  @Environment(\.transcriptDragContext) private var dragContext
-  @State private var loadedImage: UIImage?
-  @State private var retryState = MediaAttachmentRetryState()
-
-  private var resolvedImage: UIImage? {
-    loadedImage ?? initialImage ?? MediaReferenceResolver.thumbnail(for: attachment)
-  }
-
-  /// The load task's identity. It includes whether the image is shown, so
-  /// the task runs again when a memory warning empties the caches under a
-  /// tile shown warm, not only for a new hash or a retry.
-  nonisolated static func loadKey(server: OpenCodeServer?, hash: String?, attempt: Int, hasImage: Bool) -> String {
-    "\(server?.persistenceID ?? "")|\(hash ?? "")#\(attempt)|\(hasImage)"
-  }
-
-  private var isUnavailable: Bool {
-    attachment.isUnavailable
-      || retryState.failure == .unavailable
-      || MediaReferenceResolver.isUnavailable(attachment, server: dragContext.server)
-  }
-
-  var body: some View {
-    let resolved = resolvedImage
-    if isUnavailable {
-      MediaAttachmentUnavailableView(name: attachment.name)
-        .clipShape(.rect(cornerRadius: JustifiedImageRows.cornerRadius, style: .continuous))
-        .overlay {
-          RoundedRectangle(cornerRadius: JustifiedImageRows.cornerRadius, style: .continuous)
-            .strokeBorder(Color(.separator).opacity(0.6), lineWidth: 0.5)
-        }
-    } else if retryState.isTransientFailure, resolved == nil {
-      MediaAttachmentUnavailableView(name: attachment.name, onRetry: { retryState.retry() }, isTransientFailure: true)
-        .clipShape(.rect(cornerRadius: JustifiedImageRows.cornerRadius, style: .continuous))
-        .overlay {
-          RoundedRectangle(cornerRadius: JustifiedImageRows.cornerRadius, style: .continuous)
-            .strokeBorder(Color(.separator).opacity(0.6), lineWidth: 0.5)
-        }
-    } else {
-      let dragData = MediaReferenceResolver.resolvedData(for: attachment)
-      // SwiftUI starts `.task` outside the dependencies this body is drawn
-      // with (a test's or preview's `withDependencies`), so carry them in.
-      let dependencies = withEscapedDependencies { $0 }
-      Button { onPreview(attachment.id) } label: {
-        ZStack {
-          Color(.secondarySystemBackground)
-          if let image = resolved {
-            MediaThumbnail(image: image, ids: [attachment.id], fits: true, cornerRadius: JustifiedImageRows.cornerRadius)
-          } else if attachment.mediaHash != nil {
-            ProgressView().controlSize(.small)
-          }
-        }
-        .clipShape(.rect(cornerRadius: JustifiedImageRows.cornerRadius, style: .continuous))
-        .overlay {
-          RoundedRectangle(cornerRadius: JustifiedImageRows.cornerRadius, style: .continuous)
-            .strokeBorder(Color(.separator).opacity(0.6), lineWidth: 0.5)
-        }
-      }
-      .buttonStyle(.plain)
-      .transcriptDragSource(
-        dragData.map { .imageAttachment(id: attachment.id, data: $0, name: attachment.name ?? "tool-image-\(index + 1)") },
-        cornerRadius: JustifiedImageRows.cornerRadius
-      )
-      .accessibilityLabel("Open tool image \(index + 1) of \(total)")
-      .task(id: Self.loadKey(
-        server: dragContext.server, hash: attachment.mediaHash, attempt: retryState.attempt, hasImage: resolved != nil
-      )) {
-        await dependencies.yield {
-          guard attachment.mediaHash != nil else { return }
-          // Shown warm: the mosaic keeps the shape for when the caches are emptied.
-          if let image = resolved {
-            onLoad(image.size)
-            return
-          }
-          retryState.beginLoad()
-          switch await MediaReferenceResolver.loadImage(server: dragContext.server, attachment: attachment) {
-          case let .success(image):
-            loadedImage = image
-            onLoad(image.size)
-          case let .failure(reason):
-            retryState.failure = reason
-          }
-        }
-      }
-    }
-  }
-}
-
-/// Non-image `media:<hash>` or unavailable file chip in `TranscriptFileChips`.
-struct TranscriptMediaFileChip: View {
-  let file: OpenCodeTranscriptFile
-  let corners: UserSurfaceCorners
-  var onOpen: ((AgentFileReference) -> Void)? = nil
-
-  @Environment(\.transcriptDragContext) private var dragContext
-  @State private var loadedText: (text: String, summary: PastedTextSummary)?
-  @State private var unavailable = false
-
-  private var isUnavailable: Bool {
-    file.isUnavailable || unavailable || MediaReferenceResolver.isUnavailable(file: file, server: dragContext.server)
-  }
-
-  var body: some View {
-    if let loaded = loadedText {
-      PastedTextCard(text: loaded.text, summary: loaded.summary, id: "pasted-\(file.id)", corners: corners)
-    } else {
-      let symbol = isUnavailable ? "exclamationmark.triangle" : file.symbolName
-      let label = isUnavailable ? "Media unavailable" : file.typeLabel
-      // As in `ToolImageMosaicTile`: the task runs with this body's dependencies.
-      let dependencies = withEscapedDependencies { $0 }
-      let card = FileAttachmentCard(name: file.name, symbolName: symbol) {
-        Text(label)
-      }
-      .background(Color(.secondarySystemBackground), in: corners.shape(radius: TranscriptMetrics.cardCornerRadius))
-      Group {
-        if !isUnavailable, let reference = file.movieReference, let onOpen {
-          Button { onOpen(reference) } label: {
-            card.mediaZoomSource(id: reference.zoomSourceID, cornerRadius: TranscriptMetrics.cardCornerRadius)
-          }
-          .buttonStyle(.plain)
-          .accessibilityHint("Opens the file")
-        } else {
-          card.accessibilityElement(children: .ignore)
-        }
-      }
-      .accessibilityLabel("Attached file \(file.name)")
-      .accessibilityValue(label)
-      .accessibilityIdentifier(isUnavailable ? "media-unavailable" : "attached-file-\(file.name)")
-      .task(id: "\(dragContext.server?.persistenceID ?? "")|\(file.mediaHash ?? "")") {
-        await dependencies.yield {
-          guard !file.isUnavailable, let hash = file.mediaHash else { return }
-          // Only plain text shows its bytes; any other file only asks whether
-          // the server still has it, so a PDF's megabytes never download.
-          guard PastedText.isText(mime: file.mime) else {
-            guard let server = dragContext.server else { return }
-            if await MediaReferenceResolver.probe(server: server, hash: hash) == .unavailable { unavailable = true }
-            return
-          }
-          if let data = MediaReferenceResolver.cachedData(hash) {
-            await showText(data)
-            return
-          }
-          guard let server = dragContext.server else { return }
-          switch await MediaReferenceResolver.loadData(server: server, hash: hash) {
-          case let .loaded(data):
-            await showText(data)
-          case .unavailable:
-            unavailable = true
-          case .failed:
-            break
-          }
-        }
-      }
-    }
-  }
-
-  private func showText(_ data: Data) async {
-    guard let loaded = await MediaReferenceResolver.pastedText(mime: file.mime, data: data), !Task.isCancelled else { return }
-    loadedText = loaded
-  }
-}
-

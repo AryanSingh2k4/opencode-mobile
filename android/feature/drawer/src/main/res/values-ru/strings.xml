@@ -24,6 +24,12 @@
     <string name="drawer_new_session">Новая сессия</string>
     <string name="drawer_start_voice_call_description">Начать голосовой звонок</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Сессии</string>
+    <string name="drawer_shortcut_search">Поиск сессий</string>
+    <string name="drawer_shortcut_previous">Предыдущая сессия</string>
+    <string name="drawer_shortcut_next">Следующая сессия</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Архив</string>
     <string name="drawer_archived_search_placeholder">Поиск в архиве</string>
@@ -40,7 +46,6 @@
     <string name="drawer_mark_as_unread">Отметить непрочитанной</string>
     <string name="drawer_mute">Отключить уведомления</string>
     <string name="drawer_unmute">Включить уведомления</string>
-    <string name="drawer_hide">Скрыть</string>
     <string name="drawer_unhide">Показать</string>
     <string name="drawer_move_up">Переместить выше</string>
     <string name="drawer_move_down">Переместить ниже</string>
@@ -152,6 +157,7 @@
         <item quantity="many">Не удалось удалить %1$d сессий</item>
         <item quantity="other">Не удалось удалить %1$d сессии</item>
     </plurals>
+    <string name="drawer_rename_session_error">Не удалось переименовать «%1$s»</string>
     <string name="drawer_archive_error">Не удалось архивировать «%1$s»</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">Не удалось архивировать %1$d сессию</item>

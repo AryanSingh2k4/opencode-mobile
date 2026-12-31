@@ -1,8 +1,15 @@
 import MetalKit
 import SwiftUI
 
+// Compiled into both OpenCode and OpenCodeShare (`OPENCODE_SHARE`), with
+// `DotScopeSimulation`, `DotScopeBeamField` and `DotScopeShaders.metal`:
+// the share sheet's dictation bar draws this same scope.
+
 extension EnvironmentValues {
   @Entry var dotScopeCovered = false
+  /// The meter the dictation bar's scope and hold circle follow: the mic's
+  /// unless a view scripts its own (the share sheet).
+  @Entry var dictationLevels = DictationLevels.shared
 }
 
 /// The dictation bar's visual: an LED dot-matrix oscilloscope where your voice
@@ -19,9 +26,14 @@ struct DotScopeView: View {
   }
 
   var mode: Mode
+  /// Explicit foreground override for hosts (like `OpenCodeShare`) where a
+  /// `UIHostingController` or `NavigationStack` inside an `NSExtension` can
+  /// reset system `\.scenePhase` to `.background`. Nil reads `\.scenePhase`.
+  var isActive: Bool?
 
-  init(mode: Mode) {
+  init(mode: Mode, isActive: Bool? = nil) {
     self.mode = mode
+    self.isActive = isActive
   }
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -33,7 +45,7 @@ struct DotScopeView: View {
     DotScopeMetalView(
       state: mode,
       isStill: reduceMotion,
-      isPaused: scenePhase != .active,
+      isPaused: !(isActive ?? (scenePhase == .active)),
       isDark: colorScheme == .dark,
       makeRenderer: DotScopeRenderer.make
     ) { [dictationLevels] renderer in
@@ -133,13 +145,16 @@ struct DotScopeMetalView<Renderer: DotScopeMetalRenderer & MTKViewDelegate, Stat
 /// Effective mounting and explicit coverage both own the Metal display link.
 /// A covered scope keeps its renderer/simulation, but performs no frame work.
 final class DotScopeMTKView: MTKView {
-  #if DEBUG
+  #if DEBUG && !OPENCODE_SHARE
   var labDraws = 0
   private var labTimer: Timer?
   #endif
   private var still = false
   private var covered = false
-  private var visibilityObservations: [NSKeyValueObservation] = []
+  private lazy var visibilityObserver = ViewVisibilityObserver { [weak self] in
+    self?.updatePause(redraw: true)
+    self?.scheduleVisibilityRefresh()
+  }
   private var wasVisible = false
   /// Still or not drawn: `makeDotScope` starts it paused.
   private var wasHalted = true
@@ -233,7 +248,8 @@ final class DotScopeMTKView: MTKView {
       NotificationCenter.default.addObserver(self, selector: #selector(proximityChanged), name: proximity, object: nil)
     }
     updatePause(redraw: true)
-    #if DEBUG
+    scheduleVisibilityRefresh()
+    #if DEBUG && !OPENCODE_SHARE
     labTimer?.invalidate()
     labTimer = nil
     if window != nil, ProcessInfo.processInfo.environment["OPENCODE_LAB_SCOPE_TRACE"] == "1" {
@@ -265,30 +281,21 @@ final class DotScopeMTKView: MTKView {
     super.didMoveToSuperview()
     observeVisibility()
     updatePause(redraw: true)
+    scheduleVisibilityRefresh()
   }
 
-  private func observeVisibility() {
-    visibilityObservations.removeAll()
-    guard window != nil else { return }
-    // UIKit's page stack hides hosting ancestors without updating SwiftUI.
-    // Observe the backing layers so browser pushes and Catch Up also stop the
-    // display link, and an unhide wakes even a Reduce Motion still frame.
-    var ancestor: UIView? = self
-    while let view = ancestor {
-      visibilityObservations.append(view.layer.observe(\.isHidden) { [weak self] _, _ in
-        MainActor.assumeIsolated {
-          self?.updatePause(redraw: true)
-          self?.scheduleVisibilityRefresh()
-        }
-      })
-      visibilityObservations.append(view.layer.observe(\.opacity) { [weak self] _, _ in
-        MainActor.assumeIsolated {
-          self?.updatePause(redraw: true)
-          self?.scheduleVisibilityRefresh()
-        }
-      })
-      ancestor = view.superview
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if !covered, isPaused, !still, !isSettled, isEffectivelyVisible {
+      updatePause(redraw: true)
     }
+  }
+
+  /// UIKit's page stack hides hosting ancestors without updating SwiftUI.
+  /// Observe the backing layers via `ViewVisibilityObserver` so updates arrive
+  /// coalesced on the main actor's next turn, outside Core Animation's lock.
+  private func observeVisibility() {
+    visibilityObserver.observe(self)
   }
 
   /// SwiftUI can update the representable before it restores the surrounding
@@ -330,7 +337,7 @@ final class DotScopeMTKView: MTKView {
       if !underSheet { resetClock() }
     }
     guard !underSheet else { return }
-    #if DEBUG
+    #if DEBUG && !OPENCODE_SHARE
     labDraws += 1
     #endif
     super.draw()
@@ -569,7 +576,11 @@ final class DotScopeRenderer: NSObject, MTKViewDelegate, DotScopeMetalRenderer {
     } else {
       let now = CACurrentMediaTime()
       let rawElapsed = min(0.1, now - (lastFrame ?? now))
+      #if OPENCODE_SHARE
+      let elapsed = rawElapsed
+      #else
       let elapsed = AnimationTimeScale.shared.scaledDelta(rawElapsed)
+      #endif
       lastFrame = now
       let eased = insets.map { $0 + (target - $0) * min(1, Float(elapsed) * 12) } ?? target
       insets = eased

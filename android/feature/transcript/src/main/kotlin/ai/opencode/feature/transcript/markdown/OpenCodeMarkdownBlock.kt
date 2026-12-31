@@ -5,14 +5,15 @@ import ai.opencode.feature.media.SyntaxHighlighter
 import ai.opencode.server.model.AgentFileReference
 import ai.opencode.server.model.SessionLink
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.unit.LayoutDirection
 
 /** One rendered Markdown block. Inline text is [InlineText], parsed by [InlineMarkdownParser]. */
 @Immutable
-data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
+data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind, val direction: LayoutDirection? = null) {
     sealed interface Kind {
         data class Paragraph(val text: InlineText) : Kind
         data class NumberedItem(val marker: String, val text: InlineText) : Kind
-        /** A bullet (`•`), a task box (`[ ]`, `[x]`) or a nested numbered item; `level` 0 is top level. */
+        /** A bullet (`•`), a task box (`[ ]`, `[~]`, `[x]`) or a nested numbered item; `level` 0 is top level. */
         data class ListItem(val marker: String, val level: Int, val text: InlineText) : Kind
         data class Blockquote(val text: InlineText) : Kind
         data class Heading(val level: Int, val text: InlineText) : Kind
@@ -31,7 +32,7 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
         data class Mermaid(val source: String) : Kind
     }
 
-    enum class TableAlignment(val separator: String) { Left("---"), Center(":---:"), Right("---:") }
+    enum class TableAlignment(val separator: String) { Default("---"), Left(":---"), Center(":---:"), Right("---:") }
 
     @Immutable
     data class MathBlock(val source: String, /** The lines as written, delimiters included, for copying. */ val raw: String)
@@ -79,8 +80,8 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
             is Kind.Blockquote -> markdown(kind.text).split('\n').joinToString("\n") { "> $it" }
             is Kind.Heading -> "#".repeat(kind.level) + " " + markdown(kind.text)
             is Kind.Code -> "```${kind.code.language ?: ""}\n${kind.code.source}\n```"
-            is Kind.Table -> (listOf(kind.header.map(::markdown), kind.alignments.map { it.separator }) + kind.rows.map { row -> row.map(::markdown) })
-                .joinToString("\n") { cells -> "| " + cells.joinToString(" | ") { it.replace("|", "\\|") } + " |" }
+            is Kind.Table -> (listOf(kind.header.map(::tableCellMarkdown), kind.alignments.map { it.separator }) + kind.rows.map { row -> row.map(::tableCellMarkdown) })
+                .joinToString("\n") { cells -> "| " + cells.joinToString(" | ") + " |" }
             is Kind.Image -> "![${kind.alt}](${kind.source})"
             Kind.Divider -> "---"
             is Kind.Math -> kind.math.raw
@@ -109,6 +110,8 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
         sealed interface SegmentItem {
             data class Block(val kind: Kind, val cardFiles: List<AgentFileReference>) : SegmentItem
             data class CardFiles(val files: List<AgentFileReference>) : SegmentItem
+            data class PushDirection(val tag: String, val direction: LayoutDirection?, val inherit: Boolean = false, val raw: String? = null) : SegmentItem
+            data class PopDirection(val tag: String, val raw: String, val afterParagraph: Boolean = false, val inline: Boolean = false) : SegmentItem
         }
 
         data class TableRowEntry(val cells: List<InlineText>, val cardFiles: List<AgentFileReference>)
@@ -194,10 +197,11 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
     }
 
     companion object {
-        /** List markers of open and done task items. */
+        /** List markers of open, in-progress and done task items. */
         const val openTask = "[ ]"
+        const val activeTask = "[~]"
         const val doneTask = "[x]"
-        val taskMarkers: List<String> = listOf(openTask, doneTask)
+        val taskMarkers: List<String> = listOf(openTask, activeTask, doneTask)
 
         /** The blocks back as Markdown, for copying a reply. */
         fun markdown(blocks: List<OpenCodeMarkdownBlock>): String {
@@ -214,23 +218,88 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
         }
 
         /** Inline formatting back as Markdown: bold, italic, code, and links. */
-        fun markdown(inline: InlineText): String {
+        fun markdown(inline: InlineText): String = markdown(inline, escapingPipes = false)
+
+        private fun tableCellMarkdown(inline: InlineText): String = markdown(inline, escapingPipes = true)
+
+        /** With [escapingPipes], every pipe outside math is escaped so the text stays in one table cell. */
+        private fun markdown(inline: InlineText, escapingPipes: Boolean): String {
             val result = StringBuilder()
-            for (run in inline.runs) {
-                var piece = run.text
+            var i = 0
+            while (i < inline.runs.size) {
+                val run = inline.runs[i]
                 val math = MathSyntax.Delimiter.from(run.languageIdentifier)
+                if (run.code && math == null && (run.link == null || run.codeAutolink)) {
+                    val span = StringBuilder(run.text)
+                    i++
+                    while (i < inline.runs.size) {
+                        val next = inline.runs[i]
+                        if (!next.code || MathSyntax.Delimiter.from(next.languageIdentifier) != null ||
+                            (next.link != null && !next.codeAutolink) ||
+                            next.emphasized != run.emphasized || next.strong != run.strong || next.strikethrough != run.strikethrough
+                        ) break
+                        span.append(next.text)
+                        i++
+                    }
+                    val code = span.toString()
+                    result.append(codeSpanMarkdown(if (escapingPipes) code.replace("|", "\\|") else code))
+                    continue
+                }
+                var piece = run.text
                 if (math != null) piece = math.open + piece + math.close
                 if (run.code && math == null) {
-                    piece = "`$piece`"
+                    piece = codeSpanMarkdown(if (escapingPipes) piece.replace("|", "\\|") else piece)
                 } else {
+                    if (escapingPipes && math == null) piece = escapeTablePipes(piece)
                     if (run.emphasized) piece = "*$piece*"
                     if (run.strong) piece = "**$piece**"
                 }
                 val link = run.link
-                if (link != null && AgentFileReference.fromLinkURL(link) == null && SessionLink.id(link) == null) piece = "[$piece]($link)"
+                if (link != null && AgentFileReference.fromLinkURL(link) == null && SessionLink.id(link) == null) {
+                    piece = "[$piece]($link)"
+                }
                 result.append(piece)
+                i++
             }
             return result.toString()
+        }
+
+        /** [text] with each pipe escaped, doubling the backslashes before it so they stay literal. */
+        private fun escapeTablePipes(text: String): String {
+            if (text.indexOf('|') < 0) return text
+            val result = StringBuilder(text.length + 4)
+            var backslashes = 0
+            for (character in text) {
+                if (character == '\\') {
+                    backslashes++
+                    result.append(character)
+                } else if (character == '|') {
+                    result.append("\\".repeat(backslashes))
+                    backslashes = 0
+                    result.append("\\|")
+                } else {
+                    backslashes = 0
+                    result.append(character)
+                }
+            }
+            return result.toString()
+        }
+
+        private fun codeSpanMarkdown(text: String): String {
+            var maxRun = 0
+            var current = 0
+            for (c in text) {
+                if (c == '`') {
+                    current++
+                    if (current > maxRun) maxRun = current
+                } else {
+                    current = 0
+                }
+            }
+            if (maxRun == 0) return "`$text`"
+            val fence = "`".repeat(maxRun + 1)
+            val pad = if (text.startsWith('`') || text.endsWith('`') || (text.startsWith(' ') && text.endsWith(' ') && text.any { it != ' ' })) " " else ""
+            return "$fence$pad$text$pad$fence"
         }
 
         /**
@@ -257,6 +326,7 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
             var codeOrdinal = 0
             val blocks = ArrayList<OpenCodeMarkdownBlock>()
             val seenFiles = HashSet<String>()
+            val directions = ArrayDeque<Pair<String, LayoutDirection?>>()
             val segments = codeFenceSegments(text)
             for ((index, segment) in segments.withIndex()) {
                 if (index % 2 == 0) {
@@ -265,7 +335,7 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
                     } else {
                         parseTextSegment(segment, inlineCache)
                     }
-                    appendSegmentItems(items, blocks, seenFiles)
+                    appendSegmentItems(items, blocks, seenFiles, directions)
                 } else {
                     val (language, code) = fence(segment)
                     if (code.isEmpty()) continue
@@ -304,7 +374,10 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
             }
             if (newline < 0) return null to SwiftText.trimWhitespaceAndNewlines(segment)
             val hint = SwiftText.trimWhitespace(segment.substring(0, newline))
-            return (hint.ifEmpty { null }) to SwiftText.trimWhitespaceAndNewlines(segment.substring(newline + 1))
+            val code = segment.substring(newline + 1)
+                .trimStart(SwiftText::isNewline)
+                .trimEnd(SwiftText::isWhitespaceOrNewline)
+            return (hint.ifEmpty { null }) to code
         }
 
         private fun isTick(c: Char): Boolean = c == '`' || c == '\u1FEF' // U+1FEF GREEK VARIA is canonically "`".
@@ -335,14 +408,50 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
             return segments
         }
 
-        fun appendSegmentItems(items: List<InlineCache.SegmentItem>, blocks: MutableList<OpenCodeMarkdownBlock>, seenFiles: MutableSet<String>) {
+        fun appendSegmentItems(
+            items: List<InlineCache.SegmentItem>,
+            blocks: MutableList<OpenCodeMarkdownBlock>,
+            seenFiles: MutableSet<String>,
+            directions: ArrayDeque<Pair<String, LayoutDirection?>> = ArrayDeque(),
+        ) {
             for (item in items) {
                 val cardFiles = when (item) {
                     is InlineCache.SegmentItem.Block -> {
-                        blocks.add(OpenCodeMarkdownBlock(blocks.size, item.kind))
+                        val direction = when (item.kind) {
+                            is Kind.Code, is Kind.Mermaid, is Kind.Math -> null
+                            else -> directions.lastOrNull()?.second
+                        }
+                        blocks.add(OpenCodeMarkdownBlock(blocks.size, item.kind, direction))
                         item.cardFiles
                     }
                     is InlineCache.SegmentItem.CardFiles -> item.files
+                    is InlineCache.SegmentItem.PushDirection -> {
+                        if (item.inherit) {
+                            if (directions.isNotEmpty() && directions.size < MAX_HTML_DIR_DEPTH) {
+                                directions.addLast(item.tag to directions.last().second)
+                            } else if (item.raw != null) {
+                                blocks.add(OpenCodeMarkdownBlock(blocks.size, Kind.Paragraph(InlineText.plain(item.raw)), null))
+                            }
+                        } else if (directions.size < MAX_HTML_DIR_DEPTH) {
+                            directions.addLast(item.tag to item.direction)
+                        }
+                        continue
+                    }
+                    is InlineCache.SegmentItem.PopDirection -> {
+                        if (directions.isNotEmpty() && directions.last().first.equals(item.tag, ignoreCase = true)) {
+                            directions.removeLast()
+                        } else {
+                            val previous = if (item.afterParagraph) blocks.lastOrNull() else null
+                            if (previous != null && previous.kind is Kind.Paragraph) {
+                                val sep = if (item.inline) "" else "\n"
+                                val merged = InlineText(previous.kind.text.runs + InlineRun(sep + item.raw))
+                                blocks[blocks.lastIndex] = previous.copy(kind = Kind.Paragraph(merged))
+                            } else {
+                                blocks.add(OpenCodeMarkdownBlock(blocks.size, Kind.Paragraph(InlineText.plain(item.raw)), directions.lastOrNull()?.second))
+                            }
+                        }
+                        continue
+                    }
                 }
                 if (cardFiles.isEmpty()) continue
                 val unseen = cardFiles.filter { seenFiles.add(it.path) }
@@ -364,7 +473,7 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
                 paragraph.clear()
                 try {
                     if (text.isEmpty()) return
-                    // A task item (`- [ ] ...`, `- [x] ...`) takes its box as the marker.
+                    // A task item (`- [ ] ...`, `- [~] ...`, `- [x] ...`) takes its box as the marker.
                     if (listMarker == "•") {
                         val lowered = text.lowercase()
                         val box = taskMarkers.firstOrNull { lowered.startsWith("$it ") }
@@ -373,15 +482,19 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
                             text = SwiftText.trimWhitespace(text.substring(box.length))
                         }
                     }
-                    val parsed = inlineEntry(text, cache)
                     val marker = listMarker
+                    val wrapped = if (marker != null) unwrapSingleDirTag(text) else null
+                    val body = wrapped?.second ?: text
+                    if (wrapped != null) items.add(InlineCache.SegmentItem.PushDirection(wrapped.first.first, wrapped.first.second))
+                    val parsed = inlineEntry(body, cache)
                     val kind: Kind = when {
                         marker != null && marker != "•" && marker !in taskMarkers && listLevel == 0 -> Kind.NumberedItem(marker, parsed.attributed)
                         marker != null -> Kind.ListItem(marker, listLevel, parsed.attributed)
                         else -> Kind.Paragraph(parsed.attributed)
                     }
                     items.add(InlineCache.SegmentItem.Block(kind, parsed.cardFiles))
-                    appendPullRequests(text, items)
+                    if (wrapped != null) items.add(InlineCache.SegmentItem.PopDirection(wrapped.first.first, "</${wrapped.first.first}>"))
+                    appendPullRequests(body, items)
                 } finally {
                     listMarker = null
                 }
@@ -390,7 +503,9 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
             val lines = SwiftText.lines(segment)
             var index = 0
             while (index < lines.size) {
-                val trimmed = SwiftText.trimWhitespace(lines[index])
+                var rawLine = lines[index]
+                var trimmed = SwiftText.trimWhitespace(rawLine)
+                val deferredCloses = ArrayList<Pair<String, String>>()
 
                 // Blank lines end the current paragraph so real paragraph gaps render.
                 if (trimmed.isEmpty()) {
@@ -399,11 +514,75 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
                     continue
                 }
 
+                var unwrapped = 0
+                var skippedSelfClosing = false
+                while (trimmed.startsWith("<") && unwrapped < MAX_HTML_DIR_DEPTH) {
+                    val closeTag = htmlDirClose(trimmed)
+                    if (closeTag != null) {
+                        val hadParagraph = paragraph.isNotEmpty() && listMarker == null
+                        flushParagraph()
+                        listIndents.clear()
+                        items.add(InlineCache.SegmentItem.PopDirection(closeTag, trimmed, afterParagraph = hadParagraph))
+                        trimmed = ""
+                        break
+                    }
+                    val open = scanHtmlOpenTag(trimmed) ?: break
+                    if (!open.hasDir) {
+                        if (!open.selfClosing && open.rest.isEmpty() && open.rawTag == "<${open.tag}>") {
+                            flushParagraph()
+                            listIndents.clear()
+                            items.add(InlineCache.SegmentItem.PushDirection(open.tag, null, inherit = true, raw = open.rawTag))
+                            trimmed = ""
+                        }
+                        break
+                    }
+                    flushParagraph()
+                    listIndents.clear()
+                    if (!open.selfClosing) {
+                        items.add(InlineCache.SegmentItem.PushDirection(open.tag, open.direction))
+                    } else {
+                        skippedSelfClosing = true
+                    }
+                    trimmed = SwiftText.trimWhitespace(open.rest)
+                    rawLine = trimmed
+                    unwrapped++
+                }
+                if (trimmed.isEmpty()) {
+                    if (skippedSelfClosing || unwrapped > 0 || deferredCloses.isNotEmpty() || htmlDirClose(SwiftText.trimWhitespace(lines[index])) != null || scanHtmlOpenTag(SwiftText.trimWhitespace(lines[index]))?.let { !it.hasDir && it.rest.isEmpty() } == true) {
+                        index++
+                        continue
+                    }
+                }
+                while (trimmed.endsWith(">") && deferredCloses.size < MAX_HTML_DIR_DEPTH) {
+                    val match = htmlDirTrailingCloseRegex.find(trimmed) ?: break
+                    val tag = match.groupValues[1]
+                    val before = SwiftText.trimWhitespace(trimmed.substring(0, match.range.first))
+                    if (before.isEmpty() || before.contains("<$tag", ignoreCase = true)) break
+                    deferredCloses.add(match.groupValues[1] to match.value.trim())
+                    trimmed = before
+                    rawLine = if (rawLine.endsWith(match.value)) rawLine.dropLast(match.value.length).trimEnd() else before
+                }
+                fun emitDeferredCloses() {
+                    if (deferredCloses.isEmpty()) return
+                    val hadParagraph = paragraph.isNotEmpty() && listMarker == null
+                    flushParagraph()
+                    listIndents.clear()
+                    for (i in deferredCloses.lastIndex downTo 0) {
+                        val (tag, raw) = deferredCloses[i]
+                        items.add(InlineCache.SegmentItem.PopDirection(tag, raw, afterParagraph = hadParagraph || items.lastOrNull() is InlineCache.SegmentItem.Block, inline = true))
+                    }
+                }
+                val (bidiMarks, unmarked) = stripLeadingBidiMarks(trimmed)
+                if (bidiMarks.isNotEmpty() && (unmarked.startsWith(">") || unmarked.startsWith("#") || isListItem(unmarked))) {
+                    trimmed = unmarked
+                }
+
                 if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
                     val math = MathSyntax.display(lines, index)
                     if (math != null) {
                         flushParagraph()
                         items.add(InlineCache.SegmentItem.Block(Kind.Math(MathBlock(math.source, math.raw)), emptyList()))
+                        emitDeferredCloses()
                         index = math.end
                         continue
                     }
@@ -414,6 +593,7 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
                     flushParagraph()
                     if (image is Kind.Files) items.add(InlineCache.SegmentItem.CardFiles(image.files))
                     else items.add(InlineCache.SegmentItem.Block(image, emptyList()))
+                    emitDeferredCloses()
                     index++
                     continue
                 }
@@ -422,15 +602,21 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
                     flushParagraph()
                     val quote = ArrayList<String>()
                     while (index < lines.size) {
-                        val line = SwiftText.trimWhitespace(lines[index])
+                        val line = if (quote.isEmpty()) trimmed else stripLeadingBidiMarks(SwiftText.trimWhitespace(lines[index])).second
                         if (!line.startsWith(">")) break
                         var content = line.substring(1)
                         if (content.startsWith(" ")) content = content.substring(1)
                         quote.add(content)
                         index++
                     }
-                    val parsed = inlineEntry(quote.joinToString("\n"), cache)
+                    val joined = bidiMarks + quote.joinToString("\n")
+                    val wrapped = unwrapSingleDirTag(joined.trim())
+                    val body = wrapped?.second ?: joined
+                    if (wrapped != null) items.add(InlineCache.SegmentItem.PushDirection(wrapped.first.first, wrapped.first.second))
+                    val parsed = inlineEntry(body, cache)
                     items.add(InlineCache.SegmentItem.Block(Kind.Blockquote(parsed.attributed), parsed.cardFiles))
+                    if (wrapped != null) items.add(InlineCache.SegmentItem.PopDirection(wrapped.first.first, "</${wrapped.first.first}>"))
+                    emitDeferredCloses()
                     continue
                 }
 
@@ -438,6 +624,7 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
                 if (isThematicBreak(trimmed)) {
                     flushParagraph()
                     items.add(InlineCache.SegmentItem.Block(Kind.Divider, emptyList()))
+                    emitDeferredCloses()
                     index++
                     continue
                 }
@@ -453,13 +640,15 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
                     if (listIndents.lastOrNull() != indent) listIndents.add(indent)
                     listLevel = minOf(listIndents.size - 1, 3)
                     val space = trimmed.indexOf(' ')
-                    if (SwiftText.isNumber(trimmed[0]) && space >= 0) {
+                    val itemBody = if (SwiftText.isNumber(trimmed[0]) && space >= 0) {
                         listMarker = trimmed.substring(0, space)
-                        paragraph.add(trimmed.substring(space + 1))
+                        trimmed.substring(space + 1)
                     } else {
                         listMarker = "•"
-                        paragraph.add(trimmed.substring(2))
+                        trimmed.substring(2)
                     }
+                    paragraph.add(if (bidiMarks.isNotEmpty()) bidiMarks + itemBody else itemBody)
+                    emitDeferredCloses()
                     index++
                     continue
                 }
@@ -481,6 +670,7 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
                     }
                     val alignments = tableAlignments(SwiftText.trimWhitespace(lines[index + 1]), header.size)
                     items.add(InlineCache.SegmentItem.Block(Kind.Table(header, rows, alignments), tableCardFiles))
+                    emitDeferredCloses()
                     index = next
                     continue
                 }
@@ -493,14 +683,16 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
                     // stays prose rather than a title (CommonMark ATX).
                     if (heading.isNotEmpty() && level <= 6 && (rest.startsWith(" ") || rest.startsWith("\t"))) {
                         flushParagraph()
-                        val parsed = inlineEntry(heading, cache)
+                        val parsed = inlineEntry(if (bidiMarks.isNotEmpty()) bidiMarks + heading else heading, cache)
                         items.add(InlineCache.SegmentItem.Block(Kind.Heading(level, parsed.attributed), parsed.cardFiles))
+                        emitDeferredCloses()
                         index++
                         continue
                     }
                 }
 
-                paragraph.add(lines[index])
+                paragraph.add(rawLine)
+                emitDeferredCloses()
                 index++
             }
             flushParagraph()
@@ -525,6 +717,92 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
             return line.all { it == '|' || it == '-' || it == ':' || it == ' ' }
         }
 
+        private const val MAX_HTML_DIR_DEPTH = 16
+        private val htmlContainerTags = setOf("div", "p", "section", "article", "blockquote")
+        private val htmlDirCloseRegex = Regex("^<\\s*/\\s*(div|p|section|article|blockquote)\\s*>\\s*$", RegexOption.IGNORE_CASE)
+        private val htmlDirTrailingCloseRegex = Regex("<\\s*/\\s*(div|p|section|article|blockquote)\\s*>\\s*$", RegexOption.IGNORE_CASE)
+
+        private data class HtmlOpenTag(
+            val tag: String,
+            val hasDir: Boolean,
+            val direction: LayoutDirection?,
+            val selfClosing: Boolean,
+            val rawTag: String,
+            val rest: String,
+        )
+
+        private fun scanHtmlOpenTag(line: String): HtmlOpenTag? {
+            if (!line.startsWith("<")) return null
+            var i = 1
+            val n = line.length
+            while (i < n && line[i].isWhitespace()) i++
+            val nameStart = i
+            while (i < n && line[i].isLetter()) i++
+            val tag = line.substring(nameStart, i).lowercase()
+            if (tag !in htmlContainerTags) return null
+            if (i < n && line[i] != '>' && line[i] != '/' && !line[i].isWhitespace()) return null
+            var hasDir = false
+            var dir: LayoutDirection? = null
+            while (i < n) {
+                while (i < n && line[i].isWhitespace()) i++
+                if (i >= n) return null
+                if (line[i] == '>') {
+                    return HtmlOpenTag(tag, hasDir, dir, selfClosing = false, rawTag = line.substring(0, i + 1), rest = line.substring(i + 1))
+                }
+                if (line[i] == '/' && i + 1 < n && line[i + 1] == '>') {
+                    return HtmlOpenTag(tag, hasDir, dir, selfClosing = true, rawTag = line.substring(0, i + 2), rest = line.substring(i + 2))
+                }
+                val attrStart = i
+                while (i < n && !line[i].isWhitespace() && line[i] != '=' && line[i] != '>' && line[i] != '/') i++
+                if (i == attrStart) return null
+                val attr = line.substring(attrStart, i).lowercase()
+                while (i < n && line[i].isWhitespace()) i++
+                if (i >= n) return null
+                if (line[i] != '=') continue
+                i++
+                while (i < n && line[i].isWhitespace()) i++
+                if (i >= n) return null
+                val value = if (line[i] == '"' || line[i] == '\'') {
+                    val quote = line[i++]
+                    val valStart = i
+                    while (i < n && line[i] != quote) i++
+                    if (i >= n) return null
+                    val v = line.substring(valStart, i)
+                    i++
+                    v
+                } else {
+                    val valStart = i
+                    while (i < n && !line[i].isWhitespace() && line[i] != '>' && !(line[i] == '/' && i + 1 < n && line[i + 1] == '>')) i++
+                    line.substring(valStart, i)
+                }
+                if (attr == "dir") {
+                    when (value.trim().lowercase()) {
+                        "rtl" -> { hasDir = true; dir = LayoutDirection.Rtl }
+                        "ltr" -> { hasDir = true; dir = LayoutDirection.Ltr }
+                        "auto" -> { hasDir = true; dir = null }
+                    }
+                }
+            }
+            return null
+        }
+
+        private fun htmlDirClose(trimmed: String): String? =
+            htmlDirCloseRegex.matchEntire(trimmed)?.groupValues?.get(1)
+
+        private fun unwrapSingleDirTag(text: String): Pair<Pair<String, LayoutDirection?>, String>? {
+            val open = scanHtmlOpenTag(text) ?: return null
+            if (!open.hasDir || open.selfClosing) return null
+            val close = htmlDirTrailingCloseRegex.find(open.rest) ?: return null
+            if (!close.groupValues[1].equals(open.tag, ignoreCase = true)) return null
+            return (open.tag to open.direction) to SwiftText.trimWhitespace(open.rest.substring(0, close.range.first))
+        }
+
+        fun stripLeadingBidiMarks(text: String): Pair<String, String> {
+            var i = 0
+            while (i < text.length && (text[i] == '\u200E' || text[i] == '\u200F' || text[i] == '\u061C')) i++
+            return if (i == 0) "" to text else text.substring(0, i) to text.substring(i)
+        }
+
         private fun tableAlignments(separator: String, columns: Int): List<TableAlignment> {
             val cells = separator.removePrefix("|").split('|').map(SwiftText::trimWhitespace)
             val alignments = ArrayList<TableAlignment>()
@@ -532,9 +810,10 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
                 val cell = cells.getOrNull(column) ?: ""
                 alignments.add(
                     when {
-                        !cell.endsWith(":") -> TableAlignment.Left
-                        cell.startsWith(":") -> TableAlignment.Center
-                        else -> TableAlignment.Right
+                        cell.startsWith(":") && cell.endsWith(":") -> TableAlignment.Center
+                        cell.endsWith(":") -> TableAlignment.Right
+                        cell.startsWith(":") -> TableAlignment.Left
+                        else -> TableAlignment.Default
                     },
                 )
             }
@@ -548,30 +827,133 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
         }
 
         fun uncachedTableRow(line: String, cache: InlineCache?): InlineCache.TableRowEntry {
-            val sources = ArrayList<String>()
-            var start = if (line.startsWith("|")) 1 else 0
-            var index = start
-            while (index < line.length) {
-                if (line[index] == '\\') {
-                    index += 2
-                    continue
-                }
-                if (line[index] == '|') {
-                    sources.add(line.substring(start, index))
-                    start = index + 1
-                }
-                index++
-            }
-            if (start < line.length || sources.isEmpty()) sources.add(line.substring(start))
             val cardFiles = ArrayList<AgentFileReference>()
-            val cells = sources.map { cell ->
-                val parsed = inlineEntry(SwiftText.trimWhitespace(cell).replace("\\|", "|"), cache)
+            val cells = splitTableCells(line).map { cell ->
+                val parsed = inlineEntry(cell, cache)
                 if (parsed.cardFiles.isNotEmpty()) cardFiles.addAll(parsed.cardFiles)
                 tableCellLineBreaks(parsed.attributed)
             }
             return InlineCache.TableRowEntry(cells, cardFiles)
         }
 
+        /**
+         * The trimmed cells of a pipe-table row, split in one pass. Pipes inside closed code
+         * spans, inline math (`$…$`, `$$…$$`, `\(…\)`) and escaped `\|` stay in their cell.
+         */
+        fun splitTableCells(line: String): List<String> {
+            val c = SwiftText.trimWhitespace(line)
+            if (c.indexOf('|') < 0) return listOf(c)
+            val count = c.length
+            val scan = TableRowScan(c)
+            val cells = ArrayList<String>()
+            val current = StringBuilder(count)
+            var index = if (c.startsWith("|")) 1 else 0
+            while (index < count) {
+                val character = c[index]
+                if (character == '`') {
+                    var end = index + 1
+                    while (end < count && c[end] == '`') end++
+                    val run = end - index
+                    val close = scan.closingBackticks(run, end)
+                    current.append(c, index, end)
+                    if (close == null) {
+                        index = end
+                        continue
+                    }
+                    // A bare `|` stays literal in a closed code span, and `\|` unescapes to `|` (GFM).
+                    var inner = end
+                    while (inner < close) {
+                        if (c[inner] == '\\' && inner + 1 < close && c[inner + 1] == '|') {
+                            current.append('|')
+                            inner += 2
+                        } else {
+                            current.append(c[inner])
+                            inner++
+                        }
+                    }
+                    current.append(c, close, close + run)
+                    index = close + run
+                    continue
+                }
+                if (character == '\\' && index + 1 < count) {
+                    val next = c[index + 1]
+                    if (next == '|') {
+                        current.append('|')
+                        index += 2
+                        continue
+                    }
+                    if (next == '(') {
+                        val end = scan.parenMathEnd(index)
+                        if (end != null) {
+                            current.append(c, index, end)
+                            index = end
+                            continue
+                        }
+                    }
+                    // Other escapes stay for the inline parser; after `\\` a `|` still splits.
+                    current.append(character).append(next)
+                    index += 2
+                    continue
+                }
+                if (character == '$') {
+                    val end = scan.dollarEnd(index)
+                    current.append(c, index, end)
+                    index = end
+                    continue
+                }
+                if (character == '|') {
+                    if (index == count - 1) break
+                    cells.add(SwiftText.trimWhitespace(current))
+                    current.setLength(0)
+                    index++
+                    continue
+                }
+                current.append(character)
+                index++
+            }
+            cells.add(SwiftText.trimWhitespace(current))
+            return cells
+        }
+
+        /**
+         * The index of the last pipe in a table row that separates cells, skipping code spans,
+         * math and escaped `\|`. A code span still streaming in belongs to the last cell.
+         */
+        fun lastTableSeparatorIndex(line: String): Int? {
+            val count = line.length
+            val scan = TableRowScan(line)
+            var lastBar: Int? = null
+            var index = 0
+            while (index < count) {
+                val character = line[index]
+                if (character == '`') {
+                    var end = index + 1
+                    while (end < count && line[end] == '`') end++
+                    val run = end - index
+                    val close = scan.closingBackticks(run, end) ?: break
+                    index = close + run
+                    continue
+                }
+                if (character == '\\' && index + 1 < count) {
+                    if (line[index + 1] == '(') {
+                        val end = scan.parenMathEnd(index)
+                        if (end != null) {
+                            index = end
+                            continue
+                        }
+                    }
+                    index += 2
+                    continue
+                }
+                if (character == '$') {
+                    index = scan.dollarEnd(index)
+                    continue
+                }
+                if (character == '|') lastBar = index
+                index++
+            }
+            return lastBar
+        }
         private val tableCellBreak = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
 
         /**
@@ -603,20 +985,39 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
 
             // Inline code: monospaced, one text style smaller (mono reads optically larger),
             // dimmed instead of boxed — it should read as text, not a chip.
+            var expanded: ArrayList<InlineRun>? = null
             var offset = 0
             for (i in runs.indices) {
                 val run = runs[i]
                 if (run.code) {
-                    // A file path opens in the viewer; it takes the link tint instead.
                     val file = if (run.link == null) AgentFileReference.fromInlineCode(run.text) else null
-                    if (file != null) {
-                        runs[i] = run.copy(link = file.linkURL)
-                        if (file.kind.showsCard) cardCandidates.add(offset to file)
-                    } else {
-                        runs[i] = run.copy(secondary = true)
+                    val split = if (file == null && run.link == null && run.text.contains("://")) CodeUrlAutolink.splitOrNull(run) else null
+                    when {
+                        file != null -> {
+                            val linked = run.copy(link = file.linkURL)
+                            if (expanded != null) expanded.add(linked) else runs[i] = linked
+                            if (file.kind.showsCard) cardCandidates.add(offset to file)
+                        }
+                        split != null -> {
+                            val list = expanded ?: ArrayList<InlineRun>(runs.size + split.size).also { out ->
+                                for (k in 0 until i) out.add(runs[k])
+                                expanded = out
+                            }
+                            list.addAll(split)
+                        }
+                        else -> {
+                            val dimmed = run.copy(secondary = true)
+                            if (expanded != null) expanded.add(dimmed) else runs[i] = dimmed
+                        }
                     }
+                } else {
+                    expanded?.add(run)
                 }
                 offset += run.text.length
+            }
+            if (expanded != null) {
+                runs.clear()
+                runs.addAll(expanded)
             }
 
             // Links to local files (`[spec](docs/spec.pdf)`, `file://…`) open in the viewer too;
@@ -733,6 +1134,14 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
 
         private fun isPendingMarker(line: String): Boolean {
             val first = line.firstOrNull() ?: return false
+            if (first == '<' && '>' !in line && line.length <= 40) {
+                val lowered = line.lowercase()
+                val body = if (lowered.startsWith("</")) lowered.substring(2) else lowered.substring(1)
+                val name = body.takeWhile { it.isLetter() }
+                if (body.isEmpty() || htmlContainerTags.any { it.startsWith(name) && (name == body || name == it && body[name.length].isWhitespace()) }) {
+                    return true
+                }
+            }
             if (line.codePointCount(0, line.length) > 10) return false
             if (first in "#`~" || first in "-*_") {
                 return line.all { it == first } && line.length <= (if (first == '#') 6 else 2)
@@ -761,5 +1170,212 @@ data class OpenCodeMarkdownBlock(val id: Int, val kind: Kind) {
                 items.add(InlineCache.SegmentItem.Block(Kind.PullRequest("$owner/$repo #$number", match.value), emptyList()))
             }
         }
+    }
+}
+
+/**
+ * Finds code spans and inline math in one table row for [OpenCodeMarkdownBlock.splitTableCells].
+ * Its lookups remember what they found, so a whole row stays linear; use one per row and only
+ * move forward through it.
+ */
+private class TableRowScan(private val c: String) {
+    private val count = c.length
+    private var backtickRuns: HashMap<Int, ArrayDeque<Int>>? = null
+    private val parityCache = HashMap<Int, Boolean>()
+    private var hasClosingParen = true
+
+    /** The start of the next run of exactly [run] backticks at or after [start]. */
+    fun closingBackticks(run: Int, start: Int): Int? {
+        var runs = backtickRuns
+        if (runs == null) {
+            runs = HashMap()
+            var scan = start
+            while (scan < count) {
+                if (c[scan] != '`') {
+                    scan++
+                    continue
+                }
+                var end = scan + 1
+                while (end < count && c[end] == '`') end++
+                runs.getOrPut(end - scan) { ArrayDeque() }.addLast(scan)
+                scan = end
+            }
+            backtickRuns = runs
+        }
+        val candidates = runs[run] ?: return null
+        while (candidates.isNotEmpty()) {
+            val candidate = candidates.removeFirst()
+            if (candidate >= start) return candidate
+        }
+        return null
+    }
+
+    /** The end of the `\(…\)` math opening at [index], or null when it doesn't close. */
+    fun parenMathEnd(index: Int): Int? {
+        if (!hasClosingParen) return null
+        val close = MathSyntax.find("\\)", c, index + 2)
+        if (close == null) {
+            hasClosingParen = false
+            return null
+        }
+        if (!MathSyntax.isSource(c, index + 2, close)) return null
+        return close + 2
+    }
+
+    /** The end of the `$…$` or `$$…$$` math opening at [index], or just past its `$` run when it isn't math. */
+    fun dollarEnd(index: Int): Int {
+        var runEnd = index + 1
+        while (runEnd < count && c[runEnd] == '$') runEnd++
+        val run = runEnd - index
+        if (run > 2) return runEnd
+        val doubleDollar = run == 2
+        val close = mathClose(index, doubleDollar) ?: return runEnd
+        if (!isValidMathSpan(index, close, doubleDollar, checkParity = true)) return runEnd
+        return close + run
+    }
+
+    private fun mathClose(open: Int, doubleDollar: Boolean): Int? {
+        if (!doubleDollar) return MathSyntax.closingDollar(c, open + 1)
+        val close = exactDoubleDollar(open + 2) ?: return null
+        if (!MathSyntax.isSource(c, open + 2, close)) return null
+        return close
+    }
+
+    /** The first unescaped run of exactly two `$`, so price tiers like `$$$` never close `$$`. */
+    private fun exactDoubleDollar(start: Int): Int? {
+        var index = start
+        while (index < count) {
+            if (c[index] == '\\') {
+                index += 2
+                continue
+            }
+            if (c[index] == '$') {
+                var end = index + 1
+                while (end < count && c[end] == '$') end++
+                if (end - index == 2) return index
+                index = end
+                continue
+            }
+            index++
+        }
+        return null
+    }
+
+    private fun isMathContent(character: Char): Boolean =
+        !SwiftText.isCharacterWhitespace(character) && character !in "|$*_~()[]\"'"
+
+    private fun containsMath(start: Int, end: Int): Boolean {
+        for (i in start until end) {
+            if (isMathContent(c[i])) return true
+        }
+        return false
+    }
+
+    /** Whether math from [open] to [close] that crosses a pipe is really math and not two cells. */
+    private fun isValidMathSpan(open: Int, close: Int, doubleDollar: Boolean, checkParity: Boolean): Boolean {
+        val delimiterLength = if (doubleDollar) 2 else 1
+        val openEnd = open + delimiterLength
+        var pipeCount = 0
+        var firstPipe = -1
+        var lastPipe = -1
+        var scan = openEnd
+        while (scan < close) {
+            if (c[scan] == '\\') {
+                scan += 2
+                continue
+            }
+            if (c[scan] == '|') {
+                pipeCount++
+                if (firstPipe < 0) firstPipe = scan
+                lastPipe = scan
+            }
+            scan++
+        }
+        if (firstPipe < 0) return true
+
+        // Prose or Markdown just before a single `$` closer means it opens math in a later cell,
+        // except a TeX superscript like `$|x|^*$`.
+        if (!doubleDollar && !isEscaped(close - 1)) {
+            val previous = c[close - 1]
+            if (previous in "([{_~\"") return false
+            if (previous == '*' && !(close >= openEnd + 2 && c[close - 2] == '^')) return false
+        }
+
+        if (!containsMath(openEnd, close)) {
+            // Only bars, as in `$|$` or `$||$`, and not touching a cell pipe or a word.
+            var pureBars = true
+            for (i in openEnd until close) {
+                if (c[i] != '|') pureBars = false
+            }
+            var previousBad = false
+            if (open > 0) {
+                val previous = c[open - 1]
+                previousBad = previous == '|' || previous == ')' || previous.isLetter() || SwiftText.isNumber(previous)
+            }
+            var nextBad = false
+            if (close + delimiterLength < count) {
+                val next = c[close + delimiterLength]
+                nextBad = next == '|' || next.isLetter() || SwiftText.isNumber(next)
+            }
+            if (!pureBars || previousBad || nextBad) return false
+        } else {
+            val beforeHasMath = containsMath(openEnd, firstPipe)
+            val afterHasMath = containsMath(lastPipe + 1, close)
+            if (!beforeHasMath || !afterHasMath) {
+                // Bars around math, as in `$|x|$`: an even count, math between them, and tight inner edges.
+                if (pipeCount % 2 != 0 || firstPipe >= lastPipe || !containsMath(firstPipe + 1, lastPipe)) return false
+                val afterFirst = c[firstPipe + 1]
+                if (!beforeHasMath && (SwiftText.isCharacterWhitespace(afterFirst) || afterFirst == '|')) return false
+                val beforeLast = c[lastPipe - 1]
+                if (!afterHasMath && (SwiftText.isCharacterWhitespace(beforeLast) || beforeLast == '|')) return false
+            }
+        }
+
+        if (!checkParity) return true
+        return hasOddDelimiterChain(close, doubleDollar)
+    }
+
+    private fun isEscaped(index: Int): Boolean {
+        var backslashes = 0
+        var cursor = index - 1
+        while (cursor >= 0 && c[cursor] == '\\') {
+            backslashes++
+            cursor--
+        }
+        return backslashes % 2 == 1
+    }
+
+    /**
+     * Whether [close] really closes: it starts a chain of valid math steps of odd length. An even
+     * chain means the `$` opens math in a later cell (`| $5 | word/$x$ |`). Remembered per position
+     * so long rows stay linear.
+     */
+    private fun hasOddDelimiterChain(close: Int, doubleDollar: Boolean): Boolean {
+        parityCache[close]?.let { return it }
+        val chain = arrayListOf(close)
+        var cursor = close
+        while (true) {
+            val next = mathClose(cursor, doubleDollar) ?: break
+            if (!isValidMathSpan(cursor, next, doubleDollar, checkParity = false)) break
+            val cached = parityCache[next]
+            if (cached != null) {
+                var parity = !cached
+                for (position in chain.asReversed()) {
+                    parityCache[position] = parity
+                    parity = !parity
+                }
+                return parityCache.getValue(close)
+            }
+            chain.add(next)
+            cursor = next
+        }
+        if (chain.size > 1) {
+            var parity = true
+            for (position in chain.asReversed()) {
+                parityCache[position] = parity
+                parity = !parity
+            }
+        }
+        return chain.size % 2 == 1
     }
 }

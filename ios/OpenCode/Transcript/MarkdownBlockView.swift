@@ -1,3 +1,4 @@
+import Sharing
 import SwiftUI
 
 /// One rendered Markdown block, shared by assistant replies, compaction
@@ -66,7 +67,7 @@ struct MarkdownBlockView: View {
     if imagePreviews, files.contains(where: { $0.kind == .image }) {
       AgentImageGallery(files: files, server: server, directory: directory, onPreviewImage: onPreviewImage, onOpenFile: onOpenFile)
     } else {
-      AgentFileCards(files: files, onOpen: onOpenFile)
+      AgentFileCards(files: files, server: server, directory: directory, onOpen: onOpenFile)
     }
   }
 
@@ -103,17 +104,8 @@ struct MarkdownBlockView: View {
     case let .files(files):
       fileCards(files)
     case let .image(alt, source):
-      // A Markdown image outside the session's folder waits for a tap
-      // (reading it boots that folder's server graph), then loads through
-      // its location; a file that can't be shown inline falls back to its card.
       MarkdownImage(
-        source: source,
-        alt: alt,
-        server: server,
-        directory: directory,
-        onPreview: onPreviewImage,
-        fallbackFile: AgentFileReference.fromLink(source),
-        onOpenFile: onOpenFile
+        source: source, alt: alt, server: server, directory: directory, onPreview: onPreviewImage, onOpenFile: onOpenFile
       )
     case let .heading(level, attributed):
       heading(level, attributed)
@@ -133,8 +125,14 @@ struct MarkdownBlockView: View {
       MarkdownTable(header: header, rows: rows)
     case let .math(math):
       MathDisplayView(math: math)
-    case let .mermaid(source):
-      MermaidDiagramCard(source: source, onPreview: onPreviewImage)
+    case let .mermaid(source), let .streamingMermaid(source):
+      MermaidBlockView(
+        blockID: block.id,
+        source: source,
+        isOpenFence: block.kind.isStreamingMermaid,
+        isStreaming: isGrowingTail && block.kind.isStreamingMermaid,
+        onPreview: onPreviewImage
+      )
     }
   }
 
@@ -146,8 +144,8 @@ struct MarkdownBlockView: View {
   /// Link Icons: the text's web links with their icon slots, in the
   /// transcript only (its rows reload when an icon arrives). Nil at Today.
   private func linkIcons(_ text: AttributedString, font: UIFont) -> InlineLinkPresentation? {
-    guard linkStyle != .today, let linkStore, !InlineMath.contains(text),
-          let decorated = InlineLinkText.decorate(text, style: linkStyle, isGrowing: isGrowingTail)
+    guard let linkStore,
+          let decorated = PresentedMarkdownText.decorateLinks(text, style: linkStyle, isGrowing: isGrowingTail)
     else { return nil }
     // Read so an icon's arrival, which reloads the row, redraws it.
     let _ = linkRevision
@@ -251,6 +249,28 @@ struct MarkdownBlockView: View {
     }
     .inlineLinkIcons(shown.links, style: linkStyle, store: linkStore, row: linkRow)
     .reportsSessionLinks(shown.sessionIDs, to: sessionLinks)
+  }
+}
+
+/// Reads the Native Mermaid experiment switch only on Mermaid blocks so prose
+/// blocks never open an extra `@Shared` observation, while keeping one stable
+/// SwiftUI identity across `.streamingMermaid` → `.mermaid`.
+private struct MermaidBlockView: View {
+  let blockID: Int
+  let source: String
+  let isOpenFence: Bool
+  let isStreaming: Bool
+  let onPreview: (TranscriptImagePreview) -> Void
+  @Shared(.experimental(.nativeMermaid)) private var nativeMermaidExperiment
+
+  var body: some View {
+    if ExperimentalFeature.nativeMermaid.isActive(nativeMermaidExperiment) {
+      NativeMermaidCard(source: source, blockID: blockID, isStreaming: isStreaming, onPreview: onPreview)
+    } else if isOpenFence {
+      MermaidDiagramCard.codeBand(source: source)
+    } else {
+      MermaidDiagramCard(source: source, onPreview: onPreview)
+    }
   }
 }
 
@@ -366,27 +386,37 @@ struct MarkdownStyle {
     return base.monospacedDigit()
   }
 
-  func headingPointSize(_ level: Int) -> CGFloat {
-    let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+  private struct HeadingSpec {
+    var size: CGFloat
+    var standardSize: CGFloat
+    var uiStyle: UIFont.TextStyle
+    var swiftStyle: Font.TextStyle
+    var baseFont: Font?
+    var weight: DrawerFontWeight
+    var usesPreferredHeadline = false
+  }
+
+  private func headingSpec(_ level: Int) -> HeadingSpec {
     switch level {
     case 1:
-      let size = store.value(of: TranscriptTunables.h1Size)
-      return size == 22
-        ? UIFont.preferredFont(forTextStyle: .title2, compatibleWith: traits).pointSize
-        : Self.scaledPointSize(size, relativeTo: .title2, dynamicTypeSize: dynamicTypeSize)
+      return HeadingSpec(size: store.value(of: TranscriptTunables.h1Size), standardSize: 22, uiStyle: .title2, swiftStyle: .title2, baseFont: .title2, weight: .bold)
     case 2:
-      let size = store.value(of: TranscriptTunables.h2Size)
-      return size == 20
-        ? UIFont.preferredFont(forTextStyle: .title3, compatibleWith: traits).pointSize
-        : Self.scaledPointSize(size, relativeTo: .title3, dynamicTypeSize: dynamicTypeSize)
+      return HeadingSpec(size: store.value(of: TranscriptTunables.h2Size), standardSize: 20, uiStyle: .title3, swiftStyle: .title3, baseFont: .title3, weight: .semibold)
     case 3:
       let size = store.value(of: TranscriptTunables.h3Size)
-      return size == 17
-        ? UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits).pointSize
-        : Self.scaledPointSize(size, relativeTo: .headline, dynamicTypeSize: dynamicTypeSize)
+      let weight = store.value(of: TranscriptTunables.h3Weight)
+      return HeadingSpec(size: size, standardSize: 17, uiStyle: .headline, swiftStyle: .headline, weight: weight, usesPreferredHeadline: size == 17 && weight == .semibold)
     default:
-      return UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits).pointSize
+      return HeadingSpec(size: 17, standardSize: 17, uiStyle: .headline, swiftStyle: .headline, weight: .semibold, usesPreferredHeadline: true)
     }
+  }
+
+  func headingPointSize(_ level: Int) -> CGFloat {
+    let spec = headingSpec(level)
+    let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+    return spec.size == spec.standardSize
+      ? UIFont.preferredFont(forTextStyle: spec.uiStyle, compatibleWith: traits).pointSize
+      : Self.scaledPointSize(spec.size, relativeTo: spec.uiStyle, dynamicTypeSize: dynamicTypeSize)
   }
 
   func headingMathFontSize(_ level: Int) -> CGFloat {
@@ -394,72 +424,27 @@ struct MarkdownStyle {
   }
 
   func headingUIFont(_ level: Int) -> UIFont {
-    let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
-    switch level {
-    case 1:
-      return UIFont.systemFont(ofSize: headingPointSize(1), weight: .bold)
-    case 2:
-      return UIFont.systemFont(ofSize: headingPointSize(2), weight: .semibold)
-    case 3:
-      let size = store.value(of: TranscriptTunables.h3Size)
-      let weight: UIFont.Weight = switch store.value(of: TranscriptTunables.h3Weight) {
-      case .regular: .regular
-      case .medium: .medium
-      case .semibold: .semibold
-      case .bold: .bold
-      }
-      if size == 17, weight == .semibold {
-        return UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits)
-      }
-      return UIFont.systemFont(ofSize: headingPointSize(3), weight: weight)
-    default:
-      return UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits)
+    let spec = headingSpec(level)
+    if spec.usesPreferredHeadline {
+      let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+      return UIFont.preferredFont(forTextStyle: spec.uiStyle, compatibleWith: traits)
     }
+    return UIFont.systemFont(ofSize: headingPointSize(level), weight: spec.weight.uiWeight)
   }
 
   /// Inline code inside a heading uses the heading's size, monospaced and semibold.
   func headingCodeFont(_ level: Int) -> Font {
-    switch level {
-    case 1:
-      let size = store.value(of: TranscriptTunables.h1Size)
-      return size == 22
-        ? .system(.title2, design: .monospaced).weight(.semibold)
-        : Self.scaledFont(size: size, weight: .semibold, design: .monospaced, relativeTo: .title2, dynamicTypeSize: dynamicTypeSize)
-    case 2:
-      let size = store.value(of: TranscriptTunables.h2Size)
-      return size == 20
-        ? .system(.title3, design: .monospaced).weight(.semibold)
-        : Self.scaledFont(size: size, weight: .semibold, design: .monospaced, relativeTo: .title3, dynamicTypeSize: dynamicTypeSize)
-    case 3:
-      let size = store.value(of: TranscriptTunables.h3Size)
-      return size == 17
-        ? .system(.headline, design: .monospaced).weight(.semibold)
-        : Self.scaledFont(size: size, weight: .semibold, design: .monospaced, relativeTo: .headline, dynamicTypeSize: dynamicTypeSize)
-    default:
-      return .system(.headline, design: .monospaced).weight(.semibold)
-    }
+    let spec = headingSpec(level)
+    return spec.size == spec.standardSize
+      ? .system(spec.swiftStyle, design: .monospaced).weight(.semibold)
+      : Self.scaledFont(size: spec.size, weight: .semibold, design: .monospaced, relativeTo: spec.uiStyle, dynamicTypeSize: dynamicTypeSize)
   }
 
   func headingFont(_ level: Int) -> Font {
-    switch level {
-    case 1:
-      let size = store.value(of: TranscriptTunables.h1Size)
-      return size == 22
-        ? .title2.weight(.bold)
-        : Self.scaledFont(size: size, weight: .bold, relativeTo: .title2, dynamicTypeSize: dynamicTypeSize)
-    case 2:
-      let size = store.value(of: TranscriptTunables.h2Size)
-      return size == 20
-        ? .title3.weight(.semibold)
-        : Self.scaledFont(size: size, weight: .semibold, relativeTo: .title3, dynamicTypeSize: dynamicTypeSize)
-    case 3:
-      let size = store.value(of: TranscriptTunables.h3Size)
-      let weight = store.value(of: TranscriptTunables.h3Weight).weight
-      if size == 17, weight == .semibold { return .headline }
-      return Self.scaledFont(size: size, weight: weight, relativeTo: .headline, dynamicTypeSize: dynamicTypeSize)
-    default:
-      return .headline
-    }
+    let spec = headingSpec(level)
+    if spec.usesPreferredHeadline { return .headline }
+    if let base = spec.baseFont, spec.size == spec.standardSize { return base.weight(spec.weight.weight) }
+    return Self.scaledFont(size: spec.size, weight: spec.weight.weight, relativeTo: spec.uiStyle, dynamicTypeSize: dynamicTypeSize)
   }
 
   static func scaledPointSize(
@@ -517,7 +502,7 @@ struct MarkdownStyle {
 
   private static func standsApart(_ kind: OpenCodeMarkdownBlock.Kind) -> Bool {
     switch kind {
-    case .code, .table, .image, .pullRequest, .files, .divider, .math, .mermaid: true
+    case .code, .table, .image, .pullRequest, .files, .divider, .math, .mermaid, .streamingMermaid: true
     default: false
     }
   }
@@ -585,19 +570,22 @@ struct MarkdownBlocksView: View {
   @Environment(\.agentImageRowGrowth) private var imageGrowth
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @State private var media = MarkdownMediaHeights()
   private var style: MarkdownStyle {
     MarkdownStyle(contrast: contrast, dynamicTypeSize: dynamicTypeSize)
   }
 
   var body: some View {
+    let kinds = blocks.map(\.kind)
     let imageLinks = imagePreviews ? ImageLinkPolicy.plan(blocks, growing: isGrowing) : [:]
     let now = reveal?.now() ?? AnimationTimeScale.shared.referenceNow()
     let arrivals = revealItem.flatMap { item in
       reveal?.arrivals(item: item, blocks: blocks, now: now)
     } ?? [:]
     let _ = revealItem.map { item in if !isGrowing { reveal?.settle(item: item) } }
-    VStack(alignment: .leading, spacing: 0) {
+    MarkdownFlow(kinds: kinds, style: style) {
       ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+        let hidesWhenEmpty = MarkdownFlow.hidesWhenEmpty(block.kind)
         let blockArrivals = arrivals[block.id] ?? []
         MarkdownBlockView(
           block: block, server: server, directory: directory, onPreviewImage: onPreviewImage, onOpenFile: onOpenFile,
@@ -613,9 +601,15 @@ struct MarkdownBlocksView: View {
         .environment(\.transcriptSelectionBlock, selectionItemID.map { TranscriptSelectionBlockScope(itemID: $0, blockID: block.id) })
         .environment(\.agentImageBlock, imagePreviews ? block.id : nil)
         .environment(\.agentImageGathering, isGrowing && index == blocks.count - 1)
-        // A gallery keeps its gap only once it shows something (`agentImageGap`).
-        .environment(\.agentImageGap, ownsGap(block) ? gap(index) : nil)
-        .padding(.top, ownsGap(block) ? 0 : gap(index))
+        .environment(\.mediaBlockGap, hidesWhenEmpty ? media.gapAround(index, blocks: blocks, style: style) : 0)
+        // Reports its own growth (from nothing too, with the gaps that brings),
+        // so the text below holds still while the row eases.
+        .onGeometryChange(for: CGFloat.self, of: { hidesWhenEmpty ? $0.size.height : 0 }) { height in
+          guard hidesWhenEmpty,
+                let delta = media.laidOut(index, height: height, blocks: blocks, style: style, scope: scope) else { return }
+          imageGrowth?.add(block: block.id, delta: delta)
+        }
+        .layoutValue(key: MarkdownFlow.BlockIndex.self, value: index)
         // Only with Image Previews, whose rows can grow at an image.
         .modifier(AgentImageGrowthHoldModifier(
           lift: imageGrowth?.lift(before: block.id) ?? 0,
@@ -628,18 +622,17 @@ struct MarkdownBlocksView: View {
       }
     }
     .environment(\.agentImageSiblings, imagePreviews ? imageScope?.siblings ?? Self.namedImages(in: blocks) : [])
-    .environment(\.agentImageOccurrence, imageScope?.occurrence ?? revealItem ?? "blocks")
+    .environment(\.agentImageOccurrence, scope)
   }
 
-  private func gap(_ index: Int) -> CGFloat {
-    style.gap(after: index == 0 ? nil : blocks[index - 1].kind, before: blocks[index].kind)
-  }
+  /// Whose blocks these are: a cell used again shows another reply's.
+  private var scope: String { imageScope?.occurrence ?? revealItem ?? "blocks" }
 
-  /// Image Previews' galleries hold their images out of the layout until
-  /// their shapes are known, so they hold their gap out too.
-  private func ownsGap(_ block: OpenCodeMarkdownBlock) -> Bool {
-    guard imagePreviews, case let .files(files) = block.kind else { return false }
-    return files.contains { $0.kind == .image }
+  /// Whether `blocks` may come to nothing at all: every one is media, which
+  /// takes no room until it's known to be there. Their height says whether they
+  /// have (zero while nothing shows).
+  static func mayBeEmpty(_ blocks: [OpenCodeMarkdownBlock]) -> Bool {
+    blocks.allSatisfy { MarkdownFlow.hidesWhenEmpty($0.kind) }
   }
 
   /// The images the blocks name, in reading order.
@@ -647,10 +640,138 @@ struct MarkdownBlocksView: View {
     blocks.flatMap { block -> [AgentFileReference] in
       switch block.kind {
       case let .files(files): files.filter { $0.kind == .image }
-      case let .image(_, source): AgentFileReference.fromLink(source).map { [$0] } ?? []
+      case let .image(_, source): OpenCodeMarkdownBlock.imageFile(source).map { [$0] } ?? []
       default: []
       }
     }
+  }
+}
+
+/// Blocks one under another, with the gaps `MarkdownStyle` puts between them.
+/// Media that shows nothing (not known to be there yet, or gone) stays mounted
+/// at no height, so it can still appear, and leaves no gap: the blocks around
+/// it stand as if it weren't there. The gaps follow from the heights in the
+/// same pass, so neither is ever seen without the other.
+nonisolated struct MarkdownFlow: Layout {
+  struct BlockIndex: LayoutValueKey { static let defaultValue: Int? = nil }
+
+  private struct Block {
+    var hidesWhenEmpty: Bool
+    /// The gap above it under media that shows, and under the last block
+    /// before it that isn't media. (All media stands apart alike.)
+    var belowMedia: CGFloat
+    var belowText: CGFloat
+  }
+
+  private let blocks: [Block]
+
+  @MainActor
+  init(kinds: [OpenCodeMarkdownBlock.Kind], style: MarkdownStyle) {
+    var text: OpenCodeMarkdownBlock.Kind?
+    blocks = kinds.map { kind in
+      let hides = Self.hidesWhenEmpty(kind)
+      defer { if !hides { text = kind } }
+      return Block(
+        hidesWhenEmpty: hides, belowMedia: style.gap(after: .files([]), before: kind),
+        belowText: style.gap(after: text, before: kind)
+      )
+    }
+  }
+
+  /// Blocks that take no room while they have nothing to show.
+  static func hidesWhenEmpty(_ kind: OpenCodeMarkdownBlock.Kind) -> Bool {
+    switch kind {
+    case .image, .files: true
+    default: false
+    }
+  }
+
+  static func isEmpty(_ kind: OpenCodeMarkdownBlock.Kind, height: CGFloat) -> Bool {
+    hidesWhenEmpty(kind) && height < 0.5
+  }
+
+  /// Where each block of these heights starts, and how tall they stand.
+  func arrange(_ heights: [CGFloat]) -> (tops: [CGFloat], height: CGFloat) {
+    var tops: [CGFloat] = []
+    var y: CGFloat = 0
+    var isBelowMedia = false
+    for (block, height) in zip(blocks, heights) {
+      if block.hidesWhenEmpty, height < 0.5 {
+        tops.append(y)
+        continue
+      }
+      y += isBelowMedia ? block.belowMedia : block.belowText
+      tops.append(y)
+      y += height
+      isBelowMedia = block.hidesWhenEmpty
+    }
+    return (tops, y)
+  }
+
+  private func sizes(_ subviews: Subviews, proposal: ProposedViewSize) -> [CGSize] {
+    var sizes = [CGSize](repeating: .zero, count: blocks.count)
+    for (order, subview) in subviews.enumerated() {
+      let index = subview[BlockIndex.self] ?? order
+      if sizes.indices.contains(index) { sizes[index] = subview.sizeThatFits(.init(width: proposal.width, height: nil)) }
+    }
+    return sizes
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let sizes = sizes(subviews, proposal: proposal)
+    return CGSize(width: sizes.map(\.width).max() ?? 0, height: arrange(sizes.map(\.height)).height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let tops = arrange(sizes(subviews, proposal: proposal).map(\.height)).tops
+    for (order, subview) in subviews.enumerated() {
+      let index = subview[BlockIndex.self] ?? order
+      subview.place(
+        at: CGPoint(x: bounds.minX, y: bounds.minY + (tops.indices.contains(index) ? tops[index] : 0)),
+        proposal: .init(width: proposal.width, height: nil)
+      )
+    }
+  }
+}
+
+/// How tall a reply's media stands, block by block, to say what each change
+/// adds to the row, gaps included. Held in `@State`, never observed.
+final class MarkdownMediaHeights {
+  private var scope: String?
+  private var heights: [Int: CGFloat] = [:]
+  nonisolated deinit {}  // swiftlang/swift#88036; see ConnectionMonitor
+
+  private func isEmpty(_ block: OpenCodeMarkdownBlock) -> Bool {
+    MarkdownFlow.isEmpty(block.kind, height: heights[block.id] ?? 0)
+  }
+
+  /// How much more the blocks around this one stand apart with it between
+  /// them than without.
+  func gapAround(_ index: Int, blocks: [OpenCodeMarkdownBlock], style: MarkdownStyle) -> CGFloat {
+    let kind = blocks[index].kind
+    let before = blocks[..<index].last { !isEmpty($0) }?.kind
+    let after = blocks[(index + 1)...].first { !isEmpty($0) }?.kind
+    let above = style.gap(after: before, before: kind)
+    guard let after else { return above }
+    return above + style.gap(after: kind, before: after) - style.gap(after: before, before: after)
+  }
+
+  /// What the block's new height adds to the row; nil for its first one,
+  /// which the row was measured with.
+  func laidOut(
+    _ index: Int, height: CGFloat, blocks: [OpenCodeMarkdownBlock], style: MarkdownStyle, scope: String
+  ) -> CGFloat? {
+    if self.scope != scope {
+      self.scope = scope
+      heights = [:]
+    }
+    guard blocks.indices.contains(index) else { return nil }
+    let id = blocks[index].id
+    guard let old = heights.updateValue(height, forKey: id), abs(height - old) > 0.5 else { return nil }
+    let wasEmpty = old < 0.5, isEmpty = height < 0.5
+    guard wasEmpty != isEmpty else { return height - old }
+    let around = gapAround(index, blocks: blocks, style: style)
+    return height - old + (isEmpty ? -around : around)
   }
 }
 
@@ -676,13 +797,20 @@ struct AgentImageGrowthHoldModifier: ViewModifier {
   /// Only a block with images is cut; text is only ever drawn up.
   let clips: Bool
   var softEdge = true
+  @Shared(.experimental(.mediaCarousel)) private var mediaCarouselExperiment
 
   func body(content: Content) -> some View {
     if applies, clips {
+      let spillsLeading = ExperimentalFeature.mediaCarousel.isActive(mediaCarouselExperiment)
       content
         .mask {
           GeometryReader { proxy in
-            AgentImageGrowthEdge(height: proxy.size.height, cut: cut, fade: softEdge ? TranscriptTunables.growthSoftEdge.value : 0)
+            AgentImageGrowthEdge(
+              height: proxy.size.height,
+              cut: cut,
+              fade: softEdge ? TranscriptTunables.growthSoftEdge.value : 0,
+              spillsLeading: spillsLeading
+            )
           }
         }
         .offset(y: -lift)
@@ -701,6 +829,7 @@ nonisolated struct AgentImageGrowthEdge: View {
   let height: CGFloat
   let cut: CGFloat
   let fade: CGFloat
+  var spillsLeading = false
 
   /// The fade's depth: no deeper than what's shown or still to come.
   static func depth(height: CGFloat, cut: CGFloat, fade: CGFloat) -> CGFloat {
@@ -719,7 +848,7 @@ nonisolated struct AgentImageGrowthEdge: View {
       Spacer(minLength: 0)
     }
     .frame(width: 10_000, height: far + height + far, alignment: .top)
-    .offset(y: -far)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .offset(x: spillsLeading ? -far : 0, y: -far)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: spillsLeading ? .topLeading : .top)
   }
 }

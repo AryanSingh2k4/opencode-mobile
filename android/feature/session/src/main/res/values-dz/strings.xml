@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">ཤལ་གྱི་གྲུབ་འབྲས་སྟོན།</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">དམིགས་ཡུལ་སྟོན།</string>
+    <string name="session_goal_capsule">དམིགས་ཡུལ།</string>
     <string name="session_goal_following">དམིགས་ཡུལ་རྗེས་འབྲང་འབད་དོ།</string>
     <string name="session_goal_paused">དམིགས་ཡུལ་ཐེངས་ཅིག་བཀག་ཡོདཔ།</string>
     <string name="session_goal_reached">དམིགས་ཡུལ་ལུ་ལྷོད་ཡོདཔ།</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">མ་ལྷགཔ།</string>
     <string name="session_mute">བརྡ་བསྐུལ་བཀག</string>
     <string name="session_muted">བརྡ་བསྐུལ་བཀག་ཡོདཔ།</string>
+    <string name="session_open_at_launch">འགོ་འབྱེད་སྐབས་ཁ་ཕྱེ།</string>
     <string name="session_compact">བསྡུ་སྒྲིག།</string>
     <string name="session_fork">ཕོརཀ།</string>
     <string name="session_toggle_on_description">ཨཱོན།</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">པར་གསལ་གཞི་གངམ་སྦེ་ཁ་ཕྱེ།</string>
     <string name="session_attachment_image_description">པར་མཉམ་སྦྲགས་ %1$d</string>
     <string name="session_attachment_video_description">གློག་བརྙན་མཉམ་སྦྲགས་ %1$d</string>
+    <string name="session_attachment_video_file_description">གློག་བརྙན་མཉམ་སྦྲགས་ %1$s</string>
+    <string name="session_attachment_open_video_label">གློག་བརྙན་གསལ་གཞི་གང་སྦེ་གཏང་།</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">ཁྱོད་རང་གི་ལན།</string>
     <string name="session_answer_own_type_label">རང་གི་ལན་ཡིག་གུ་བརྐྱབ་ཡང་ན་ཁ་ལས་སླབ།</string>
@@ -136,6 +140,7 @@
     <string name="session_message_placeholder">འཕྲིན་དོན།</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">ལཱ་ཡུན་ངོ་མ་ལུ་ལོག་འགྱོ།</string>
+    <string name="session_subagent_main_session">ལཱ་ཡུན་ངོ་མ།</string>
     <string name="session_header_open_from_catch_up_label">ལཱ་ཡུན་ཁ་ཕྱེ་སྟེ་དུས་མཐུན་བལྟ་ནི་ལས་འཐོན།</string>
     <string name="session_header_show_details_label">ལཱ་ཡུན་གྱི་ཁ་གསལ་སྟོན།</string>
     <string name="session_header_idle_description">ལཱ་མེདཔ།</string>
@@ -164,9 +169,8 @@
     <string name="session_shell_load_earlier">ཧེ་མའི་ཚུ་མངོན་གསལ་འབད།</string>
     <string name="session_shell_output_unavailable_title">ཐོན་འབྲས་མི་འཐོབ་པས།</string>
     <string name="session_shell_output_unavailable_message">སར་བར་ནང་ཤལ་འདིའི་ཐོན་འབྲས་ད་མེད།</string>
-    <string name="session_shell_no_output_yet_title">ད་ལྟོ་ཐོན་འབྲས་མེད།</string>
     <string name="session_shell_no_output_title">ཐོན་འབྲས་མེད།</string>
-    <string name="session_shell_no_output_yet_message">བརྡ་བཀོད་ཀྱིས་ཐོན་འབྲས་འབྲིཝ་ད་ ནཱ་ལུ་འཆར་འོང་།</string>
+    <string name="session_shell_waiting_for_output">ཐོན་འབྲས་ལུ་བསྒུག་དོ…</string>
     <string name="session_shell_status_stopping">བཀག་དོ…</string>
     <string name="session_shell_status_unavailable">འཐོབ་མི་ཚུགས།</string>
     <string name="session_shell_status_interrupted">བར་ཆད་ཅན།</string>
@@ -213,6 +217,9 @@
     <plurals name="session_background_work_script_count">
         <item quantity="other">ཡིག་ཚུགས་ %1$d</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="other">རྒྱབ་ལཱ་ %1$d</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">སྐར་ཆ་ %1$d</string>
     <string name="session_background_work_elapsed_minutes">སྐར་མ་ %1$d སྐར་ཆ་ %2$s</string>
@@ -231,6 +238,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">%1$s ལུ་ལོག་མཐུད་དོ…</string>
+    <string name="session_call_reconnecting">ལོག་མཐུད་དོ…</string>
     <string name="session_server_connect_failed">%1$s ལུ་མཐུད་མ་ཚུགས།</string>
     <string name="session_server_sign_in_failed">%1$s ནང་ནང་བསྐྱོད་འབད་མ་ཚུགས།</string>
     <string name="session_server_pair_again">ལོག་ཆ་སྒྲིག་འབད།</string>
@@ -260,6 +268,7 @@
     <string name="session_undo_message_failed">འཕྲིན་དོན་འབད་བཤོལ་འབད་མ་ཚུགས་: %1$s</string>
     <string name="session_revert_failed">ཕྱིར་ལོག་འབད་མ་ཚུགས།</string>
     <string name="session_revert_failed_details">ཕྱིར་ལོག་འབད་མ་ཚུགས་: %1$s</string>
+    <string name="session_request_reply_refused">སར་བར་གྱིས་ལན་འདེབས་འདི་ངོས་ལེན་མ་འབད།</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">ལཱ་ཡུན་གྱི་མིང་བསྒྱུར་མ་ཚུགས།</string>
@@ -295,6 +304,9 @@
     <string name="session_starter_project_purpose">ལས་འགུལ་འདི་གིས་ག་ཅི་འབདཝ་ཨིན་ན?</string>
     <string name="session_starter_code_tour">ཨང་རྟགས་ཀྱི་ངོ་སྤྲོད་མདོར་བསྡུས་ཅིག་འབད་གནང་།</string>
     <string name="session_starter_recent_changes">འཕྲལ་ཁམས་ཅིག་ཁར་ནཱ་ག་ཅི་བསྒྱུར་བཅོས་འབད་ཡི?</string>
+    <string name="session_starter_get_set_up">ང་ལུ་ OpenCode གཞི་སྒྲིག་འབད་ནི་ལུ་གྲོགས་རམ་འབད་གནང་།</string>
+    <string name="session_starter_what_can_you_do">ཁྱོད་ཀྱིས་ང་ལུ་ག་ཅི་གི་ཐད་ལུ་གྲོགས་རམ་འབད་ཚུགས?</string>
+    <string name="session_starter_organize_plan">ང་ལུ་ཐོ་ཡང་ན་འཆར་གཞི་ཅིག་བཀོད་སྒྲིག་འབད་ནི་ལུ་གྲོགས་རམ་འབད་གནང་།</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">ཐོན་འབྲས་ཡང་བསྐྱར་མངོན་གསལ་འབད་མ་ཚུགས།</string>

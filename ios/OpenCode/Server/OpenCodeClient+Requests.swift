@@ -16,6 +16,16 @@ nonisolated extension OpenCodeClient {
 
   static let locationBootTimeout: TimeInterval = 60
 
+  private struct LocatedFormsPayload: Decodable, Sendable {
+    var location: LocationPayload?
+    var data: [OpenCodeFormRequest]
+  }
+
+  private enum Part: Sendable {
+    case permissions(Result<DataPayload<[OpenCodePermissionRequest]>, OpenCodeClientError>)
+    case forms(Result<LocatedFormsPayload, OpenCodeClientError>)
+  }
+
   private static func requestLocationPendingRequests(
     _ server: OpenCodeServer,
     directory: String
@@ -25,14 +35,40 @@ nonisolated extension OpenCodeClient {
     // graph (including MCP processes) on first touch, which routinely exceeds
     // the default 10 s. Treat that as slow, not unreachable.
     let timeout = Self.locationBootTimeout
-    async let permissions = capturedRequest(DataPayload<[OpenCodePermissionRequest]>.self, path: "/api/permission/request", query: query, timeout: timeout, server: server)
-    async let forms = capturedRequest(DataPayload<[OpenCodeFormRequest]>.self, path: "/api/form", query: query, timeout: timeout, server: server)
-    switch await (permissions, forms) {
-    case let (.success(permissions), .success(forms)):
-      return OpenCodePendingRequests(permissions: permissions.data, forms: forms.data)
-    case let (.failure(error), _), let (_, .failure(error)):
-      throw error
+    typealias Outcome = Result<OpenCodePendingRequests, OpenCodeClientError>
+    let outcome = await withTaskGroup(of: Part.self, returning: Outcome.self) { group in
+      group.addTask {
+        .permissions(await capturedRequest(DataPayload<[OpenCodePermissionRequest]>.self, path: "/api/permission/request", query: query, timeout: timeout, server: server))
+      }
+      group.addTask {
+        .forms(await capturedRequest(LocatedFormsPayload.self, path: "/api/form", query: query, timeout: timeout, server: server))
+      }
+      var permissions: DataPayload<[OpenCodePermissionRequest]>?
+      var forms: LocatedFormsPayload?
+      for await part in group {
+        switch part {
+        case let .permissions(.success(value)):
+          permissions = value
+        case let .forms(.success(value)):
+          forms = value
+        case let .permissions(.failure(error)), let .forms(.failure(error)):
+          group.cancelAll()
+          return .failure(error)
+        }
+      }
+      guard let permissions, let forms else {
+        return .failure(OpenCodeClientError(message: OpenCodeClientError.unreachableMessage))
+      }
+      let resolvedDir = forms.location?.directory ?? directory
+      let stampedForms = forms.data.map { form -> OpenCodeFormRequest in
+        guard form.isGlobal else { return form }
+        var copy = form
+        copy.locationDirectory = resolvedDir
+        return copy
+      }
+      return .success(OpenCodePendingRequests(permissions: permissions.data, forms: stampedForms))
     }
+    return try outcome.get()
   }
 
   /// Directories asked at once by one attention read. Each is two requests,
@@ -78,17 +114,33 @@ nonisolated extension OpenCodeClient {
     roots: [OpenCodeSession],
     directories: [String]
   ) async throws(OpenCodeClientError) -> Set<String> {
-    var pendingSessionIDs: Set<String> = []
+    try await requestHomeAttentionBreakdown(server, roots: roots, directories: directories).all
+  }
+
+  @concurrent
+  static func requestHomeAttentionBreakdown(
+    _ server: OpenCodeServer,
+    roots: [OpenCodeSession],
+    directories: [String]
+  ) async throws(OpenCodeClientError) -> OpenCodeAttention {
+    var permissionIDs: Set<String> = []
+    var formIDs: Set<String> = []
     for requests in try await requestLocationPendingRequests(server, directories: directories) {
-      pendingSessionIDs.formUnion(requests.permissions.map(\.sessionID))
-      pendingSessionIDs.formUnion(requests.forms.map(\.sessionID).filter { $0 != "global" })
+      permissionIDs.formUnion(requests.permissions.map(\.sessionID))
+      formIDs.formUnion(requests.forms.map(\.sessionID).filter { $0 != "global" })
     }
-    var attentionRoots: Set<String> = []
-    var knownRoots = Dictionary(uniqueKeysWithValues: roots.map { ($0.id, $0.id) })
-    for sessionID in pendingSessionIDs {
-      attentionRoots.insert(try await requestRootSessionID(server, sessionID: sessionID, knownRoots: &knownRoots))
+    var knownRoots = Dictionary(roots.map { ($0.id, $0.id) }, uniquingKeysWith: { first, _ in first })
+    var approvals: Set<String> = []
+    for sessionID in permissionIDs {
+      approvals.insert(try await requestRootSessionID(server, sessionID: sessionID, knownRoots: &knownRoots))
     }
-    return attentionRoots
+    var questions: Set<String> = []
+    for sessionID in formIDs {
+      let root = try await requestRootSessionID(server, sessionID: sessionID, knownRoots: &knownRoots)
+      // Approval wins when both a permission and a form are pending on one root.
+      if !approvals.contains(root) { questions.insert(root) }
+    }
+    return OpenCodeAttention(approvals: approvals, questions: questions)
   }
 
   private static func requestRootSessionID(
@@ -126,12 +178,61 @@ nonisolated extension OpenCodeClient {
       var decision: OpenCodePermissionReply
       var message: String?
     }
-    _ = try await perform(
-      path: "/api/session/\(sessionID)/permission/\(requestID)/reply",
-      method: "POST",
-      body: encodedBody(Body(decision: reply, message: message?.nonEmpty), describing: "permission response"),
-      server: server
-    )
+    let body = try encodedBody(Body(decision: reply, message: message?.nonEmpty), describing: "permission response")
+    try await settlePermission(server, sessionID: sessionID, requestID: requestID) { () throws(OpenCodeClientError) in
+      _ = try await perform(
+        path: "/api/session/\(sessionID)/permission/\(requestID)/reply",
+        method: "POST",
+        body: body,
+        server: server
+      )
+    }
+  }
+
+  /// Whether a permission request is still pending on the server: answered or
+  /// expired permissions are removed and return 404 `PermissionNotFoundError`.
+  static func requestPermissionIsPending(
+    _ server: OpenCodeServer,
+    sessionID: String,
+    requestID: String
+  ) async throws(OpenCodeClientError) -> Bool {
+    do throws(OpenCodeClientError) {
+      let _: DataPayload<OpenCodePermissionRequest> = try await request(
+        path: "/api/session/\(sessionID)/permission/\(requestID)",
+        server: server
+      )
+      return true
+    } catch {
+      if isGone(error) { return false }
+      throw error
+    }
+  }
+
+  private static func settlePermission(
+    _ server: OpenCodeServer,
+    sessionID: String,
+    requestID: String,
+    send: () async throws(OpenCodeClientError) -> Void
+  ) async throws(OpenCodeClientError) {
+    var resent = false
+    while true {
+      do throws(OpenCodeClientError) {
+        return try await send()
+      } catch {
+        if isGone(error) { throw settled(error, "No longer waiting") }
+        guard error.mayHaveReachedServer else { throw error }
+        let pending: Bool
+        do throws(OpenCodeClientError) {
+          pending = try await requestPermissionIsPending(server, sessionID: sessionID, requestID: requestID)
+        } catch {
+          throw error
+        }
+        guard pending else { throw settled(error, "No longer waiting") }
+        guard !resent else { throw error }
+        AppLog.send.notice("permission reply still pending after \(error.logSummary): resending")
+        resent = true
+      }
+    }
   }
 
   static func requestReplyForm(

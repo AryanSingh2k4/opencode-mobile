@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">पूर्वावलोकन देखाउनुहोस्</string>
     <string name="media_file_show_source_description">स्रोत देखाउनुहोस्</string>
+    <string name="media_file_markdown_too_large">स्रोत देखाइँदैछ—यो फाइल पूर्वावलोकन गर्न धेरै ठूलो वा जटिल छ</string>
     <string name="media_file_unwrap_lines_description">लाइनहरू नबेर्नुहोस्</string>
     <string name="media_file_wrap_lines_description">लाइनहरू बेर्नुहोस्</string>
     <string name="media_file_start_pip_description">पिक्चर इन पिक्चर सुरु गर्नुहोस्</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">साझा गर्न डाउनलोड गर्दै</string>
     <string name="media_file_confirm_large_message">यो फाइल %1$s छ। यो यन्त्रमा हेर्न डाउनलोड गर्ने?</string>
     <string name="media_file_download">डाउनलोड गर्नुहोस्</string>
+    <string name="media_file_save_to_downloads">डाउनलोडहरूमा बचत गर्नुहोस्</string>
+    <string name="media_file_saved_to_downloads">डाउनलोडहरूमा बचत गरियो</string>
+    <string name="media_file_save_failed">फाइल डाउनलोडहरूमा बचत गर्न सकिएन।</string>
     <string name="media_file_open_in_another_app">अर्को एपमा खोल्नुहोस्</string>
     <string name="media_file_no_app_message">यो यन्त्रको कुनै एपले यो फाइल खोल्न सक्दैन। बचत गर्न वा अन्यत्र पठाउन साझा गर्नुहोस्।</string>
     <string name="media_file_pdf_page_description">%2$d मध्ये पृष्ठ %1$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">सर्भरले अनपेक्षित प्रतिक्रिया पठायो।</string>
     <string name="media_file_error_over_limit">फाइल डाउनलोड आकारको सीमाभन्दा ठूलो छ।</string>
     <string name="media_file_error_size_unknown">सर्भरले संलग्नकको आकार बताएन।</string>
+    <string name="media_file_error_cancelled">डाउनलोड रद्द गरियो।</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">डाउनलोडहरू</string>
     <string name="media_file_downloading">डाउनलोड गर्दै…</string>
     <string name="media_file_downloading_size">%1$s डाउनलोड गर्दै</string>
     <string name="media_file_downloading_progress">%2$s मध्ये %1$s डाउनलोड गर्दै</string>
@@ -103,6 +109,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">%1$s खोल्नुहोस्</string>
+    <string name="media_inline_audio_error">अडियो चलाउन सकिएन</string>
+    <string name="media_inline_audio_format">अडियो</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">सत्रमा फर्कनुहोस्</string>

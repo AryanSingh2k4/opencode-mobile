@@ -24,6 +24,12 @@
     <string name="drawer_new_session">Nova seja</string>
     <string name="drawer_start_voice_call_description">Začni glasovni klic</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Seje</string>
+    <string name="drawer_shortcut_search">Išči seje</string>
+    <string name="drawer_shortcut_previous">Prejšnja seja</string>
+    <string name="drawer_shortcut_next">Naslednja seja</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Arhivirano</string>
     <string name="drawer_archived_search_placeholder">Išči po arhivu</string>
@@ -40,7 +46,6 @@
     <string name="drawer_mark_as_unread">Označi kot neprebrano</string>
     <string name="drawer_mute">Utišaj</string>
     <string name="drawer_unmute">Vklopi obvestila</string>
-    <string name="drawer_hide">Skrij</string>
     <string name="drawer_unhide">Prikaži</string>
     <string name="drawer_move_up">Premakni navzgor</string>
     <string name="drawer_move_down">Premakni navzdol</string>
@@ -152,6 +157,7 @@
         <item quantity="few">%1$d sej ni bilo mogoče izbrisati.</item>
         <item quantity="other">%1$d sej ni bilo mogoče izbrisati.</item>
     </plurals>
+    <string name="drawer_rename_session_error">Seje »%1$s« ni bilo mogoče preimenovati.</string>
     <string name="drawer_archive_error">Seje »%1$s« ni bilo mogoče arhivirati.</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">%1$d seje ni bilo mogoče arhivirati.</item>

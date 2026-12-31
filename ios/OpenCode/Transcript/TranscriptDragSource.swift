@@ -1,5 +1,7 @@
+import Dependencies
 import Foundation
 import ImageIO
+import RuneMermaidKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -33,6 +35,8 @@ nonisolated enum TranscriptDragPayload: Equatable, Sendable {
   case code(source: String, language: String?)
   /// An image attachment with raw bytes already in memory (`OpenCodeImageAttachment`).
   case imageAttachment(id: String, data: Data, name: String)
+  /// An image shown as a smaller copy: its original is loaded when it's dropped.
+  case media(server: OpenCodeServer, hash: String, name: String, mime: String?)
   /// A decoded `UIImage` already in memory (`MarkdownImage`, `MermaidDiagramCard`),
   /// optionally backed by an `AgentFileReference` on the server.
   case image(
@@ -61,6 +65,15 @@ nonisolated enum TranscriptDragPayload: Equatable, Sendable {
   case markdownBlocks([OpenCodeMarkdownBlock])
   /// Inline `opencode-file://` file links inside a paragraph, list item, or quote (`ArrivingText`).
   case inlineFileLinks(text: AttributedString, textStyle: UIFont.TextStyle = .body, font: UIFont? = nil, lineSpacing: CGFloat)
+  /// A rendered native Mermaid scene rasterized lazily to PNG off-main when dragged (`NativeMermaidCard`).
+  case nativeMermaid(scene: RuneMermaidScene, dark: Bool, scale: CGFloat, name: String)
+
+  /// An attached or tool image, by its bytes or, with Compact Image Previews, by where its original is.
+  static func attachment(_ attachment: OpenCodeImageAttachment, data: Data?, name: String, server: OpenCodeServer?) -> Self? {
+    if let data { return .imageAttachment(id: attachment.id, data: data, name: name) }
+    guard let server, let hash = attachment.mediaHash, MediaReferenceResolver.usesPreviews(hash, server: server) else { return nil }
+    return .media(server: server, hash: hash, name: name, mime: attachment.mime)
+  }
 
   typealias FileTransfer = @Sendable (URLRequest, @escaping @Sendable (Int64, Int64?) -> Void) async throws -> (URL, URLResponse)
 
@@ -98,6 +111,21 @@ nonisolated enum TranscriptDragPayload: Equatable, Sendable {
         return progress
       }
 
+    case let .media(server, hash, name, mime):
+      let imageType = mime.flatMap { UTType(mimeType: $0) } ?? .image
+      provider.suggestedName = Self.sanitizedSuggestedName(name, defaultName: "image", utType: imageType)
+      @Dependency(\.mediaReferenceClient) var client
+      provider.registerDataRepresentation(forTypeIdentifier: imageType.identifier, visibility: .all) { [client] completion in
+        let progress = Progress(totalUnitCount: 1)
+        let task = Task {
+          let result = await client.original(server, hash)
+          progress.completedUnitCount = 1
+          if case let .loaded(data) = result { completion(data, nil) } else { completion(nil, AgentFileError.unreadable) }
+        }
+        progress.cancellationHandler = { task.cancel() }
+        return progress
+      }
+
     case let .image(image, name, file, server, directory):
       let resolvedServer = server ?? context.server
       let resolvedDirectory = directory ?? context.directory
@@ -125,6 +153,22 @@ nonisolated enum TranscriptDragPayload: Equatable, Sendable {
         return progress
       }
 
+    case let .nativeMermaid(scene, dark, scale, name):
+      provider.suggestedName = Self.sanitizedSuggestedName(name, defaultName: "diagram", utType: .png)
+      provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+        let progress = Progress(totalUnitCount: 1)
+        DispatchQueue.global(qos: .userInitiated).async {
+          let png = NativeMermaidDrawing.renderImage(scene: scene, dark: dark, scale: scale).pngData()
+          progress.completedUnitCount = 1
+          if let png {
+            completion(png, nil)
+          } else {
+            completion(nil, AgentFileError.unreadable)
+          }
+        }
+        return progress
+      }
+
     case let .agentFile(file, server, directory, mime, displayName, cachedImage):
       let resolvedServer = server ?? context.server
       let resolvedDirectory = directory ?? context.directory
@@ -134,25 +178,15 @@ nonisolated enum TranscriptDragPayload: Equatable, Sendable {
 
       if let resolvedServer, let target = file.target(in: resolvedDirectory), let request = resolvedServer.fileReadRequest(target) {
         let customTransfer = Self.fileTransfer
+        let destination = AgentFileLoader.cacheURL(server: resolvedServer, absolutePath: target.absolutePath, name: fileName)
+        let coalesced = CoalescedAgentDownload(request: request, destination: destination, server: resolvedServer, transfer: customTransfer)
         provider.registerFileRepresentation(forTypeIdentifier: utType.identifier, fileOptions: [], visibility: .all) { completion in
-          let progress = Progress(totalUnitCount: 100)
-          let task = Task.detached(priority: .userInitiated) {
+          Self.runDetachedProgress { progress in
             do {
-              let destination = AgentFileLoader.cacheURL(server: resolvedServer, absolutePath: target.absolutePath, name: fileName)
-              let url: URL
-              if let customTransfer {
-                url = try await AgentFileLoader.download(request, to: destination, server: resolvedServer, transfer: customTransfer) { received, expected in
-                  if let expected, expected > 0 {
-                    progress.totalUnitCount = expected
-                    progress.completedUnitCount = received
-                  }
-                }
-              } else {
-                url = try await AgentFileLoader.download(request, to: destination, server: resolvedServer) { received, expected in
-                  if let expected, expected > 0 {
-                    progress.totalUnitCount = expected
-                    progress.completedUnitCount = received
-                  }
+              let url = try await coalesced.fetch { received, expected in
+                if let expected, expected > 0 {
+                  progress.totalUnitCount = expected
+                  progress.completedUnitCount = received
                 }
               }
               progress.completedUnitCount = progress.totalUnitCount
@@ -168,21 +202,12 @@ nonisolated enum TranscriptDragPayload: Equatable, Sendable {
               }
             }
           }
-          progress.cancellationHandler = { task.cancel() }
-          return progress
         }
         if file.kind == .text, !utType.conforms(to: .plainText) {
           provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { completion in
-            let progress = Progress(totalUnitCount: 100)
-            let task = Task.detached(priority: .userInitiated) {
+            Self.runDetachedProgress { progress in
               do {
-                let destination = AgentFileLoader.cacheURL(server: resolvedServer, absolutePath: target.absolutePath, name: fileName)
-                let url: URL
-                if let customTransfer {
-                  url = try await AgentFileLoader.download(request, to: destination, server: resolvedServer, transfer: customTransfer) { _, _ in }
-                } else {
-                  url = try await AgentFileLoader.download(request, to: destination, server: resolvedServer) { _, _ in }
-                }
+                let url = try await coalesced.fetch()
                 let data = try Data(contentsOf: url, options: .mappedIfSafe)
                 progress.completedUnitCount = 100
                 completion(data, nil)
@@ -190,30 +215,19 @@ nonisolated enum TranscriptDragPayload: Equatable, Sendable {
                 completion(Data(target.absolutePath.utf8), nil)
               }
             }
-            progress.cancellationHandler = { task.cancel() }
-            return progress
           }
         }
         if !utType.conforms(to: .image) {
           provider.registerDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier, visibility: .ownProcess) { completion in
-            let progress = Progress(totalUnitCount: 100)
-            let task = Task.detached(priority: .userInitiated) {
+            Self.runDetachedProgress { progress in
               do {
-                let destination = AgentFileLoader.cacheURL(server: resolvedServer, absolutePath: target.absolutePath, name: fileName)
-                let url: URL
-                if let customTransfer {
-                  url = try await AgentFileLoader.download(request, to: destination, server: resolvedServer, transfer: customTransfer) { _, _ in }
-                } else {
-                  url = try await AgentFileLoader.download(request, to: destination, server: resolvedServer) { _, _ in }
-                }
+                let url = try await coalesced.fetch()
                 progress.completedUnitCount = 100
                 completion(url.dataRepresentation, nil)
               } catch {
                 completion(nil, error)
               }
             }
-            progress.cancellationHandler = { task.cancel() }
-            return progress
           }
         }
       } else if file.path.hasPrefix("/") {
@@ -328,6 +342,28 @@ nonisolated enum TranscriptDragPayload: Equatable, Sendable {
       }
       return progress
     }
+  }
+
+  static func downloadAgentFile(
+    _ request: URLRequest,
+    to destination: URL,
+    server: OpenCodeServer,
+    transfer: FileTransfer?,
+    onProgress: @escaping @Sendable (Int64, Int64?) -> Void = { _, _ in }
+  ) async throws -> URL {
+    if let transfer {
+      return try await AgentFileLoader.download(request, to: destination, server: server, transfer: transfer, progress: onProgress)
+    }
+    return try await AgentFileLoader.download(request, to: destination, server: server, progress: onProgress)
+  }
+
+  private static func runDetachedProgress(
+    _ work: @escaping @Sendable (Progress) async -> Void
+  ) -> Progress {
+    let progress = Progress(totalUnitCount: 100)
+    let task = Task.detached(priority: .userInitiated) { await work(progress) }
+    progress.cancellationHandler = { task.cancel() }
+    return progress
   }
 
   private static func writeTemporaryPNG(_ image: UIImage, name: String) -> (folder: URL, fileURL: URL)? {
@@ -563,36 +599,33 @@ enum TranscriptComposerDrop {
 
 extension View {
   /// Makes this transcript surface draggable into another app or the composer.
-  @ViewBuilder
   func transcriptDragSource(
     _ payload: TranscriptDragPayload?,
     cornerRadius: CGFloat = TranscriptMetrics.cardCornerRadius,
     surface: TranscriptDragSurfaceStyle = .card
   ) -> some View {
-    if let payload {
-      modifier(TranscriptDragSourceModifier(payload: payload, cornerRadius: cornerRadius, surface: surface))
-    } else {
-      self
-    }
+    modifier(TranscriptDragSourceModifier(payload: payload, cornerRadius: cornerRadius, surface: surface))
   }
 }
 
 private struct TranscriptDragSourceModifier: ViewModifier {
-  let payload: TranscriptDragPayload
+  let payload: TranscriptDragPayload?
   let cornerRadius: CGFloat
   let surface: TranscriptDragSurfaceStyle
   @Environment(\.transcriptDragContext) private var context
 
   func body(content: Content) -> some View {
-    content.background(
-      TranscriptDragAnchor(
-        payload: payload,
-        cornerRadius: cornerRadius,
-        surfaceStyle: surface,
-        context: context
-      )
-      .accessibilityHidden(true)
-    )
+    content.background {
+      if let payload {
+        TranscriptDragAnchor(
+          payload: payload,
+          cornerRadius: cornerRadius,
+          surfaceStyle: surface,
+          context: context
+        )
+        .accessibilityHidden(true)
+      }
+    }
   }
 }
 
@@ -612,8 +645,8 @@ private struct TranscriptDragAnchor: UIViewRepresentable {
     uiView.surfaceStyle = surfaceStyle
     uiView.dragContext = self.context
     uiView.attachHostIfNeeded()
-    DispatchQueue.main.async { [weak uiView] in
-      uiView?.attachHostIfNeeded()
+    if uiView.window == nil || uiView.coordinator == nil {
+      uiView.scheduleAttachIfNeeded()
     }
   }
 
@@ -637,6 +670,12 @@ final class TranscriptDragAnchorView: UIView {
   var dragContext = TranscriptDragContext()
   private var linkLayout: LinkHitLayout?
   private(set) var coordinator: TranscriptCellDragCoordinator?
+  private weak var attachedRootHost: UIView?
+  private weak var attachedImmediateHost: UIView?
+  private var needsReattach = true
+  private var needsNestedScan = false
+  private var pendingNestedScan = false
+  private var pendingAttach = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -664,10 +703,10 @@ final class TranscriptDragAnchorView: UIView {
   override func didMoveToSuperview() {
     super.didMoveToSuperview()
     if superview != nil {
+      needsReattach = true
       attachHostIfNeeded()
-      DispatchQueue.main.async { [weak self] in
-        self?.attachHostIfNeeded()
-      }
+      needsNestedScan = true
+      scheduleNestedScan()
     } else {
       detachFromHost()
     }
@@ -676,10 +715,10 @@ final class TranscriptDragAnchorView: UIView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window != nil {
+      needsReattach = true
       attachHostIfNeeded()
-      DispatchQueue.main.async { [weak self] in
-        self?.attachHostIfNeeded()
-      }
+      needsNestedScan = true
+      scheduleNestedScan()
     } else if superview == nil {
       detachFromHost()
     }
@@ -692,20 +731,70 @@ final class TranscriptDragAnchorView: UIView {
     }
   }
 
-  func attachHostIfNeeded() {
-    guard superview != nil, let rootHost = Self.findRootHost(from: self) else { return }
-    let hostCoordinator = TranscriptCellDragCoordinator.install(on: rootHost)
-    hostCoordinator.register(self)
-    if let immediateHost = Self.findImmediateInteractiveAncestor(from: self), immediateHost !== rootHost {
-      _ = TranscriptCellDragCoordinator.install(on: immediateHost, root: hostCoordinator)
+  func scheduleAttachIfNeeded() {
+    guard !pendingAttach else { return }
+    pendingAttach = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.pendingAttach = false
+      self.attachHostIfNeeded()
     }
-    hostCoordinator.installOnNestedScrollHosts()
+  }
+
+  private func scheduleNestedScan() {
+    guard needsNestedScan, !pendingNestedScan else { return }
+    pendingNestedScan = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.pendingNestedScan = false
+      guard self.needsNestedScan, self.superview != nil, self.payload != nil else { return }
+      self.needsNestedScan = false
+      if let coordinator = self.coordinator, !self.needsReattach, self.attachedRootHost != nil {
+        coordinator.installOnNestedScrollHosts()
+      } else {
+        self.attachHostIfNeeded()
+      }
+    }
+  }
+
+  func attachHostIfNeeded() {
+    guard superview != nil, payload != nil else { return }
+    guard needsReattach || coordinator == nil || attachedRootHost == nil else { return }
+    guard let rootHost = Self.findRootHost(from: self) else { return }
+    let immediateHost = Self.findImmediateInteractiveAncestor(from: self)
+    let hostCoordinator = TranscriptCellDragCoordinator.install(on: rootHost)
+    let initialAttach = coordinator !== hostCoordinator
+    let hostChanged = initialAttach || attachedRootHost !== rootHost || attachedImmediateHost !== immediateHost
+    if let existing = coordinator, existing !== hostCoordinator {
+      existing.unregister(self)
+    }
+    if hostChanged {
+      hostCoordinator.register(self)
+      if let immediateHost, immediateHost !== rootHost {
+        _ = TranscriptCellDragCoordinator.install(on: immediateHost, root: hostCoordinator)
+      }
+    }
     coordinator = hostCoordinator
+    attachedRootHost = rootHost
+    attachedImmediateHost = immediateHost
+    if initialAttach {
+      needsNestedScan = false
+      hostCoordinator.installOnNestedScrollHosts()
+    } else if needsNestedScan {
+      scheduleNestedScan()
+    }
+    needsReattach = (window == nil)
   }
 
   func detachFromHost() {
     coordinator?.unregister(self)
     coordinator = nil
+    attachedRootHost = nil
+    attachedImmediateHost = nil
+    needsReattach = true
+    needsNestedScan = false
+    pendingNestedScan = false
+    pendingAttach = false
   }
 
   func resolveDrag(at point: CGPoint) -> ResolvedTranscriptDrag? {
@@ -805,12 +894,13 @@ final class TranscriptCellDragCoordinator: NSObject, UIDragInteractionDelegate {
   }
 
   static func install(on view: UIView, root: TranscriptCellDragCoordinator? = nil) -> TranscriptCellDragCoordinator {
-    if let existing = view.interactions.compactMap({ ($0 as? UIDragInteraction)?.delegate as? TranscriptCellDragCoordinator }).first {
-      for case let drag as UIDragInteraction in view.interactions where drag.delegate === existing && !drag.isEnabled {
-        drag.isEnabled = true
-      }
-      return existing
+    var existing: TranscriptCellDragCoordinator?
+    for case let drag as UIDragInteraction in view.interactions {
+      guard let coordinator = drag.delegate as? TranscriptCellDragCoordinator else { continue }
+      if existing == nil { existing = coordinator }
+      if coordinator === existing, !drag.isEnabled { drag.isEnabled = true }
     }
+    if let existing { return existing }
     let coordinator = root ?? (objc_getAssociatedObject(view, &associatedCoordinatorKey) as? TranscriptCellDragCoordinator) ?? TranscriptCellDragCoordinator(rootView: view)
     objc_setAssociatedObject(view, &associatedCoordinatorKey, coordinator, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     let drag = UIDragInteraction(delegate: coordinator)

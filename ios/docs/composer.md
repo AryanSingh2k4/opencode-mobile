@@ -95,8 +95,10 @@ extra attempts; the identity is observational only (network-resilience.md).
   keeps the caret in view as scrolling turns on.
 - A typed or deleted line grows or shrinks the field on a short spring
   (`composer.lines.grow`, 0.28 s, no bounce): `ComposerTextInput.Coordinator.textViewDidChange`
-  sets the text inside `withAnimation` when the fitted height changes, so the next keystroke
-  retargets it with its velocity, and the list rides the composer's drawn top
+  sets the text inside `withAnimation` and notifies `ComposerLineGrowthState` when the fitted
+  height changes, so `ComposerLineGrowthModifier` carries the spring across `ComposerFieldScope`
+  to the outer composer column without subscribing `SessionView` or the composer to `draft`; the
+  next keystroke retargets it with its velocity, and the list rides the composer's drawn top
   (docs/transcript.md, "Bottom chrome moves as one"). While the field is shorter or taller
   than its text, `ImagePasteTextView` holds the text to its bottom (`holdLineGrowth`), so the
   caret's line stays put and no line is clipped at the bottom, except that growing never
@@ -106,7 +108,10 @@ extra attempts; the identity is observational only (network-resilience.md).
 - Programmatic text takes the same path: an update that arrives inside an animation
   (`configure(animatesHeight:)`) holds the text the same way (`beginLineGrowth`). A send
   clears a multiline draft inside a critical spring quicker than the list's arrival glide
-  (`ImagePasteTextView.sendShrinkAnimation`, ω = `composer.lines.sendShrinkSpeed`, default 1.25,
+  (also forwarded through `ComposerLineGrowthState` outside `withAnimation` once the draft clears
+  so the modifier upgrades the implicit `invalidateIntrinsicContentSize` layout pass — or on the
+  image-clear spring while an image flight is active —
+  `ImagePasteTextView.sendShrinkAnimation`, ω = `composer.lines.sendShrinkSpeed`, default 1.25,
   × `BottomSpring.arrivalOmega`).
   Both start in the send's update and the glide aims at the bottom the composer leaves, so
   the composer lands first and the bubble lands once: a slower shrink let the glide land and
@@ -132,9 +137,12 @@ extra attempts; the identity is observational only (network-resilience.md).
     chips) and nothing changed since the last pass (font, appearance, text set in code);
     typed text takes the typing attributes. A trigger or chip, or the pass after one, still
     rewrites the whole draft once.
-  - `ImagePasteTextView.sizeThatFits` keeps its answer for the text, width, insets, font and
-    styling generation, so a keystroke runs TextKit once however many callers ask (line
-    growth, the layout, the tail). `configure` invalidates the field's size only when its
+  - `ImagePasteTextView` stays on TextKit 2 throughout styling, inline autocomplete chips
+    (`NSTextLayoutManagerDelegate`), and send snapshots (`ComposerSendTransition`), never
+    touching `.layoutManager`. `sizeThatFits` keeps its last four requested sizes (LRU) for the
+    same text, insets, font, padding and styling generation, so a keystroke runs TextKit once per
+    distinct proposed size while cached however many callers ask
+    (line growth, the layout, the tail). `configure` invalidates the field's size only when its
     fitted height or overflow changed.
   - The composer's frame and readable column for the resting orb's room live in
     `OrbClearanceGeometry`, read only by the `OrbClearancePadding` and `OrbClearanceLift`
@@ -497,14 +505,26 @@ extra attempts; the identity is observational only (network-resilience.md).
    destination is ignored when the next menu opens, so its rows use the full measured
     menu frame rather than appearing as a stray icon at +. Video
   tiles carry a bottom-leading duration pill (`LibraryPhoto.videoDuration`,
-  `formatDuration`, `composer.plusMenu.videoBadge*`) and attach like photos through the
-  same flight and inline-image pipeline: a frame of the video is sent as an image, and its
-  composer thumbnail carries the same `VideoDurationBadge` (`OpenCodeOutgoingAttachment.videoDuration`,
-  kept with the draft; VoiceOver says “Video attachment”). `PhotoLibraryClient` pre-caches the newest
+  `formatDuration`, `composer.plusMenu.videoBadge*`). A picked video (Add, the hold's strip, or a
+  grid pick carried into All Photos) uploads its movie as a file, like an All Photos video, never
+  a frame of it (#496): `PlusPhotoLibrary.imports` routes it to `ComposerFileSource.libraryVideo`,
+  `PhotoLibraryClient.videoFile` writes the movie as stored (`PHAssetResourceManager`, the edited
+  cut if there is one, named after the original, downloaded from iCloud if need be) and it is
+  staged (+ shows the importer's spinner meanwhile; it doesn't fly). It lands as a photo tile, not
+  a file card: its first frame and a `VideoDurationBadge`, read from the staged movie
+  (`ComposerMoviePoster`, `ComposerFileAttachment.poster`/`videoDuration`), with the system
+  spinner over it while it uploads; a tap opens it in `ComposerPhotoViewer` on that frame and
+  plays the staged movie. All Photos videos (`ComposerMovieFile`) get the same tile. A movie
+  with no readable frame, a failed upload, and a draft restored after relaunch keep the file
+  card.
+  A server that can't take files (`supportsFileUploads`) is offered no videos in the grid or the
+  hold's strip (`PlusPhotoLibrary.showsVideos`), as All Photos offers it only images. Drafts saved
+  before this keep their poster thumbnail with its `VideoDurationBadge`
+  (`OpenCodeOutgoingAttachment.videoDuration`; VoiceOver says “Video attachment”). `PhotoLibraryClient` pre-caches the newest
   thumbnails off the main actor and delivers an opportunistic preview followed by the
   full thumbnail, and `PlusPhotoLibrary` keeps a bounded cache keyed by pixel size and
   modification date (using the active window scene's screen scale so background-warmed
-  thumbnails hit on Frame 0). Taps pick up to 8 in order (`maxPhotoSelection(plusMenu:)`; the system picker with the flag off stays at 4); at the limit
+  thumbnails hit on Frame 0). Taps pick up to 8 in order (`AttachmentPickerButton.maxPhotoSelection`); at the limit
   the unpicked tiles wash out (`composer.plusMenu.limitDim`) and a tap past it plays
   `.warning`. Denied access shows Open Settings. A sheet folding into the composer keeps
   its glass until `photoGlassOut` (0.35) of the fold; pulled down past compact, the composer
@@ -601,9 +621,10 @@ extra attempts; the identity is observational only (network-resilience.md).
   readable; otherwise the hold opens the menu as before. Sliding reads the finger's x and
   ticks `.selection` per photo; letting go on one adds it, back on + adds nothing.
 - Reduce Motion: the sheet fades where it rests; the strip's tiles fade in place.
-- Add, hold-release, and inline camera capture give each photo its attachment ID before
-  import and call `PhotoFlights.reserve` on Frame 0 so the composer expands its 76×76
-  attachment slots in sync with the folding sheet rather than jumping after JPEG encode.
+- Add, hold-release, inline camera, and full-screen `+` → Camera capture give each photo
+  its attachment ID before import and call `PhotoFlights.reserve` on Frame 0 (with
+  `holdingRow` + `revealHeldRow` when mounting a new row) so the composer expands its 76×76
+  attachment slots in sync with the closing surface rather than jumping after JPEG encode.
   A row that isn't showing yet mounts collapsed (`holdsReservedRow`) and opens on the
   next display frame (`revealHeldRow`): mounting it stalls the main thread, and a spring
   started inside that stall would be drawn most of the way along in its first frame.
@@ -644,8 +665,11 @@ extra attempts; the identity is observational only (network-resilience.md).
 ### Camera (`AttachmentCameraView`)
 
 - Full-screen AVFoundation still camera; session, zoom, focus, and capture stay on its
-  session queue. Back camera is the best virtual device (triple → dual wide → dual →
-  wide).
+  session queue. Capturing from `+` → Camera flies the shot down into its reserved
+  composer slot via `PhotoFlights` (using the active scene window when `.fullScreenCover`
+  temporarily detaches the presenting anchor), matching the inline sheet camera; dismissing
+  without capturing leaves no overlay. Back camera is the best virtual device
+  (triple → dual wide → dual → wide).
 - `CameraZoomModel` (pure, unit-tested) labels lenses relative to the wide lens, adds
   native crops (2×), caps zoom at 10× (front 2×). Pinch and VoiceOver set zoom directly;
   lens buttons ramp. `CameraZoomState` accepts device zoom reports only for the current
@@ -657,6 +681,18 @@ extra attempts; the identity is observational only (network-resilience.md).
   (`TEST_RUNNER_OPENCODE_CAMERA_RENDER=1`). Verify capture on a phone.
 
 ## Dictation
+
+- **Send Voice as Audio** in Settings › Sessions is off by default. With it on, a
+  direct send (release, Send or Queue) gives a compatible model the recording as
+  `voice.wav` and any text typed before it. The full transcript stays in
+  `metadata.displayText` for the conversation. Stop to edit, request answers and
+  incompatible models use text. Cancel discards the audio.
+- The press keeps only the recognizer’s mono PCM16, including its buffered start.
+  An incomplete recording or one over the 20 MiB inline limit falls back to text.
+  `capabilities.input` must list audio and the provider route and server version
+  must support it (Gemini from 2.5.1, Responses after 2.5.1; verified dev builds
+  from 1437). Unknown routes or builds use text.
+
 
 - Recording folds the composer to its control row: × · scope · ■ · ↑
   (`ComposerFoldLayout`). The field stays mounted, so draft, attachments, and focus
@@ -745,8 +781,16 @@ extra attempts; the identity is observational only (network-resilience.md).
   free): `dictation_route` (output and input port types, `other=0/1`),
   `dictation_session_held` and `dictation_session_released` with end, reason and duration,
   `dictation_session_reset`, and the milliseconds from the touch to `session_active` and
-  `mic_live` (`DictationLatency`).
-  `DictationAudioTests`, `DictationHoldReportingTests`.
+  `mic_live` (`DictationLatency`). A new press stops any outgoing engine synchronously
+  before starting its own; `AVAudioEngine` setup and start run under `OCCatchException`
+  and `DictationAudio.withActive(recording:)` (serialized against `AudioSessionOwner`
+  release), and a transient startup failure (including `com.apple.coreaudio.avfaudio`
+  `1852797029` / `'nope'`, `0 Hz` mid-route change, or media-services reset) deactivates
+  synchronously, settles 150 ms, and retries once with a forced category reconfiguration and
+  cleared sample-rate/buffer preferences. Raw `NSError` / OSStatus text is logged via
+  `AppLog.voice` (`DictationError.diagnosticSummary`) and mapped to plain-English copy
+  (`DictationError.userMessage`); typing clears any stale composer error.
+  `DictationAudioTests`, `DictationHoldReportingTests`, `LiveDictationTests`.
 - A recording survives backgrounding and session switches but never sends on its own:
   a pending send lands in the draft; a held touch ending while inactive locks instead.
   An audio interruption finalizes into the draft, unsent. On a switch the new detail
@@ -757,6 +801,12 @@ extra attempts; the identity is observational only (network-resilience.md).
   the draft and never sends.
 
 ## Model picker
+
+- Provider labels in the picker and Settings, including search, come from
+  `/api/provider` for the same directory as `/api/model`. Preserve workspace
+  names such as “Anomaly / OpenCode”. If the read fails or a name is missing,
+  use the local provider title; the old “OpenCode Zen” label for `opencode`
+  falls back to “OpenCode”. Favorites and recents still identify models by ID.
 
 - Model labels survive catalogue loading and failure. Successful reads persist
   names by server, provider and catalogue key; missing entries keep their last
@@ -905,19 +955,31 @@ extra attempts; the identity is observational only (network-resilience.md).
   (“Couldn’t switch model: …”). A call applies it inside its `RetryBudget`; a session
   it creates with a refused model gets nothing sent (`pickWaiting`).
 
-## Agent Selection (experimental `agentSelection`, OC-511)
+## Agent Selection (OC-511)
 
-- Only its own switch turns it on: All Experiments leaves it out
-  ([experiments.md](experiments.md#all-experiments-p217)), so the row shows only the model
-  chip unless someone asks for agents.
-- Off, the composer is unchanged. On, an agent chip (the agent's name and a chevron,
+- **Settings › Sessions › Agent Selection** (`@Shared(.agentSelection)`), off by default. Off,
+  no chip shows and no agent is sent: sessions keep the server's. Android has it on by
+  default; the difference is deliberate.
+- On, an agent chip (the agent's name and a chevron,
   `ComposerAgentChip`, `Composer/AgentPicker.swift`) sits before the model chip in the
-  accessory row. It's a stock `Menu`: one Agent section of checkmark toggles, the server's
-  primary agents (`GET /api/agent` for the session's directory, `mode` primary or all, not
-  hidden), each with its description's first sentence. Mounting the chip (the composer
-  expanding) lists them once per folder (`AgentSelectionState.listedDirectory`): later
+  accessory row. The name is capped at 96 pt and rolls as it changes. Beside it the model
+  chip matches: name and chevron, with no provider mark or level. It's a stock `Menu` of
+  checkmark toggles, names only: the server's primary agents (`GET /api/agent` for the
+  session's directory, `mode` primary or all, not hidden). A draft lists them as it appears,
+  even with the setting off. Mounting the chip (the composer expanding) lists them once per folder (`AgentSelectionState.listedDirectory`): later
   mounts ask again only after the folder changed (a draft moved to another project
   clears the list) or the last read failed.
+- **The model follows the agent**, as on desktop, in drafts and open sessions (`pickAgent`).
+  The agent picked gets back the model it last had here (`modelPicks`; a draft
+  keeps only hand picks, and they go with it once it's a session). A session's are saved
+  with its waiting pick, so both survive a relaunch. Without one it takes its
+  configured `model` while the server offers it, at the level last picked for it, else the
+  agent's own; then the model any new session starts on (`agentDefaultModel`). Only a draft
+  counts the last session's model there, and not when it's just the model that session's agent
+  is set to (`lastSessionUsedItsAgentsModel`). With the setting off a draft follows the
+  server's default agent, listed first. In a session the model waits for the next send
+  (`pendingModel`), and it never joins the recents or saved levels. A subagent's own
+  session works the same way, keeping the model it was given until its agent is picked.
 - A pick (`agentPicked`, `.selection`) is remembered per session in `sessionAgents`
   (`session-agents.json`); a draft holds it in `draftAgent` and hands it to the session its
   first send creates. The chip shows that pick, else the session's `agent`, else (a draft)
@@ -931,6 +993,11 @@ extra attempts; the identity is observational only (network-resilience.md).
   switch again and picking the first agent back switches back. A retry that finds its
   message already landed applies the agent once, as the model. The V2 prompt body has no
   agent field, so the switch route is the only way.
+- A voice call's requests do the same: the call carries the pick of the session on screen
+  (`waitingAgent` as `VoiceFeature.State.pendingAgent`, beside `pendingModel`) and applies it
+  just before the model and the prompt, also in a session its request creates from a draft.
+  A session the delegator creates from an open session has no pick, so no agent is sent. A refused
+  switch sends nothing, the call hears why, and the pick stays waiting.
 - A queued send mid-run never switches the run it waits behind: its agent waits in
   `queuedAgentPicks` and applies when its message starts, or at once on Send Now, if it's
   still the waiting pick; Move to Queue takes a waiting pick along (as `queuedPicks`).
@@ -1007,6 +1074,18 @@ extra attempts; the identity is observational only (network-resilience.md).
   content cross-fades (`Motion.reduced`, never slower than the spring it replaces); searching snaps
   heights, slots, and the highlight. `ComposerAutocompleteTests`, `ComposerAutocompleteMotionTests`, and
   `ComposerAutocompleteLabTests` pin the reducer, payload mapping, and per-frame glass trace.
+- **Side questions.** `/btw <question>` is the first command listed (once the server's own
+  have loaded), and works typed out too, including with staged quote cards or below a
+  leading Markdown blockquote (sent with the question). It asks the model once about the session so far
+  (`POST /api/session/{id}/generate`, never retried on its own) with no tools and nothing
+  added to the transcript. Attachments, mentions and a shared location go with it, and
+  uploads go as `file://` inputs, since the model can't open a path. Without a question, or in a draft
+  whose session doesn’t exist yet, it plays the error haptic and keeps the draft.
+- Home runs the request (`HomeFeature+Sessions`), so it outlives a session switch and its
+  answer lands in the session that asked. A session keeps three questions in memory (a fourth
+  drops the oldest already read, or else the oldest);
+  forgetting one cancels its request. The `btw` capsule and its panel (`SideQuestionPanel`)
+  are described under Background work.
 
 ## Pending requests (request dock, D-31 B)
 
@@ -1038,10 +1117,9 @@ extra attempts; the identity is observational only (network-resilience.md).
   file and `+N −M`); tapping it (`request-summary`) shows the whole command or diff, which
   resets with each request. Allow Once (secondary) and Always Allow (primary) sit side by
   side at one regular size with 14 pt corners (`RequestTunables`), stacking when they
-  don't fit. Tapping Always Allow opens a popover listing, whole and selectable, what won't
-  ask again (a long list scrolls within `requests.permission.scopeMaxHeight`), with its
-  own Always Allow that gives it (`request-always-confirm`, D-130); the scope is also the
-  button's accessibility value. Deny (`RequestBar.decline(.deny)`) sits
+  don't fit. Tapping Always Allow sends `decision: "always"` immediately with no second
+  confirmation popover; the scope remains the button's accessibility value
+  (`request-always`). Deny (`RequestBar.decline(.deny)`) sits
   beside “Tell it what to do instead” and stays `Deny` when a reason is typed or
   dictated, sending `decision: "reject"` with the bar's text as `message` (since
   `Allow Once` and `Always Allow` sit in the panel above and the V2 permission reply
@@ -1049,7 +1127,9 @@ extra attempts; the identity is observational only (network-resilience.md).
   or external steps (Dismiss, not Cancel). Global and MCP elicitation forms
   (`sessionID == "global"`) pass the active session's `location[directory]` when replying
   or cancelling and name their MCP server (or form title) instead of falling back to
-  “Subagent”.
+  “Subagent”. An MCP form's `metadata.message` (what the server is asking for, such as
+  the command to approve) is drawn as plain text above the prompt in the dock and above
+  the fields in the sheet, unless it only repeats the prompt.
 - Switching into a session whose snapshot was answering a request while a live standard
   call owns audio (or starting a call from a pushed subagent) ends `isAnsweringRequest` at once
   (`HomeFeature.finishDetailTransition`, `startCallOnTop`). When `SessionView` switches
@@ -1118,12 +1198,15 @@ extra attempts; the identity is observational only (network-resilience.md).
   Denied/Dismissed in secondary, never red Failed. A failed × reads “Couldn’t dismiss
   request” (`failedDismissalIDs`) and leaves Send as it was. A folded question unfolds to
   show any failure, a validation one included.
-- A form reply or dismissal that failed after it may have reached the server, or got a
-  409, reads the form back (`requestFormState`): settled with the same answer (or the same
-  reason) is success, still pending is sent once more, and settled otherwise or gone (404)
-  is final (`requestSettled`, “Already answered elsewhere”): no Retry, Send disabled, and the
-  request stays docked with its error and words (`settledRequestIDs`) until × clears it
-  locally, with no DELETE (docs/network-resilience.md).
+- A form or permission reply (or dismissal) that failed after it may have reached the
+  server, or got 404/409, reads the request back (`requestFormState`,
+  `requestPermissionIsPending`): settled with the same answer is success, still pending is
+  sent once more, and settled otherwise or gone (404, excluding `LocationNotFoundError`)
+  is final (`requestSettled`, “No longer waiting” / “Already answered elsewhere”): no Retry,
+  Allow/Send disabled, and the request stays docked until × or Dismiss clears it locally
+  with no network call (docs/network-resilience.md). A single reply answering HTTP 401
+  while the session stream or request reads succeed reads “The server refused this reply”
+  instead of bad credentials.
 - `.attention` haptic when a request docks, only on the top screen and not during a
   call.
 - `ApprovalFlowTests` (`scripts/approval-fixture.py`), `RequestAnswerTests`.
@@ -1185,8 +1268,11 @@ extra attempts; the identity is observational only (network-resilience.md).
   client-minted `ses_` ID, so a retried create can't duplicate).
 - Retryable failures retry silently under the same ID on `RetryPolicy.send`; the
   message reads as sent and retries go to `AppLog` only. Any other failure, or the end
-  of the window, is a failed send (Retry, Edit, Delete) that holds its lane; later
-  sends read “Waiting to send”. Retry resends from its own place.
+  of the window, is a failed send (Retry, Edit, Delete) that stays held without
+  blocking later sends: waiting sends continue delivering in FIFO order, and Retry
+  re-enqueues the failed send at the end of its lane under its original ID (reconciling
+  first so it can't duplicate). Reconnecting the stream or returning to the foreground
+  starts any idle lane with waiting sends.
 - A send whose folder is gone (404 `LocationNotFoundError`, “The folder is gone”) offers
   **Move to <project>** in Retry's place when the session's project lives elsewhere
   (`missingFolderMoveTarget`, resolved from `State.projects`): `POST /api/session/{id}/move`
@@ -1233,9 +1319,9 @@ extra attempts; the identity is observational only (network-resilience.md).
   a draft, outbox prompt or failed send still refers to, letting the rest go as each
   flush lands; `PromptOutbox` lets go of a delivered send (and its bytes) once its
   two-minute window passes. `ComposerPersistenceTests`, `ComposerAttachmentPersistenceTests`.
-- A session's waiting model pick (`pendingModel`) and its pending requests' answers in
-  progress (`formAnswers`, `questionPageIndices`, the bar's `answerDrafts`) persist the same
-  way (`SessionStatePersistence.swift`, `sessionStates` in the same file): the pick comes
+- A session's waiting model pick (`pendingModel`), the model each agent goes back to
+  (`modelPicks`) and its pending requests' answers in progress (`formAnswers`,
+  `questionPageIndices`, the bar's `answerDrafts`) persist the same way (`SessionStatePersistence.swift`, `sessionStates` in the same file): the picks come
   back when the session opens, the answers when its requests arrive. Session switches keep
   the bar's drafts in `SwitchSnapshot`. Failed and uploading files are not kept.
   `SessionStatePersistenceTests`.
@@ -1264,9 +1350,15 @@ extra attempts; the identity is observational only (network-resilience.md).
 
 ## Pasted text (`PastedText`, `PastedTextViews.swift`)
 
-- A paste over 12 lines or 1,000 characters never enters the field: it becomes a
+- A paste over 12 lines or 1,000 characters never enters the field (across `paste(_:)`,
+  `pasteAndMatchStyle(_:)`, `paste(itemProviders:)`, and `shouldChangeTextIn`): it becomes a
   **Pasted Text** card attachment (name, “N lines”, two-line mono preview). Shorter
-  pastes stay inline. No undo back to text.
+  pastes stay inline. No undo back to text. When large text is inserted directly (while
+  answering a request), `ComposerAutocompleteTextBridge` keeps TextKit 2 active, `ComposerTextInput` bounds measurement past 4,000 characters
+  (`ComposerTextInput+Safety.swift`), and `AutocompleteTrigger.detect` scans at most 512
+  UTF-16 code units. On explicit user send/dismiss actions before clearing `draft`,
+  `finishInputSessionForProgrammaticSend` ends any active inline keyboard dictation or
+  marked composition while ranges are still valid (#186).
 - Wire format: an inline `file` part, `data:text/plain;base64,…` named “Pasted Text”,
   never inlined into `text`. Read any inline `text/plain` file back as the card.
 - It rides the outbox like any attachment. Never rescan a paste: read bounded prefixes
@@ -1284,6 +1376,27 @@ extra attempts; the identity is observational only (network-resilience.md).
   one `withAnimation` (`.matchedGeometry`; `.materialize` under Reduce Motion). Never a
   stand-in glass or opacity on the glass. The pill row keeps only an invisible
   stand-in (`BackgroundWorkCapsuleSpace`).
+- Every capsule that opens into a panel is a `CapsulePresentation` in `capsuleLayer`,
+  which owns the glass, morph, drag and scrim; each adds a `CapsuleID`, its label and
+  panel, and a stand-in with `.capsuleAnchor` in `CapsuleSpaces`. One
+  panel is open at a time (`openCapsule`). A panel grows from its capsule's own place;
+  with other capsules in the row it stands above the row, so tapping one switches panels,
+  and scales out of its capsule (`.materialize`): glass apart from it has nothing to morph with.
+  The capsules always share one line (`CapsuleFit`): when their words don't fit, background
+  work of more than one kind becomes “3 background”, then its glyph and count, with the goal its glyph.
+- **Goal** (`GoalPanel`, `SessionFeature+Goal`): the session's goal is a capsule right of
+  background work's. It says “Goal”; its glyph shows whether it's followed, paused or reached,
+  and the panel's title says so in words. The panel holds the objective, the reason, and
+  Pause or Resume and Clear (Dismiss once reached), sent as the `goal` command. Read with the jobs (`POST /api/rpc/opencode.goal/get`), then kept by
+  `rpc.opencode.goal.changed`; Home's switch snapshots keep theirs current. A failed read is
+  tried again after 1 s and 2 s, since a server that just started answers before its plugins
+  load; a server without the plugin shows nothing. `GoalGlyph` stops once paused or reached,
+  and is still under Reduce Motion.
+- **Side questions** (`SideQuestionCapsule`): a `btw` capsule right of goal's while
+  the session has any. Its glyph shows answering, a new answer (blue), read, or failed (red). The
+  panel has a row per question, oldest first, with one open: it opens on the newest unread one and
+  marks it read. An answer is Markdown with a copy button and how long it took; a failure
+  has Retry, which asks again with the same attachments and mentions.
 - Background jobs follow the desktop (`createSessionBackground`): one
   `GET /api/experimental/job?sessionID=…&descendants=true&status=running`
   (`refreshJobs`) when the session opens or is picked in its family, the stream
@@ -1339,7 +1452,13 @@ extra attempts; the identity is observational only (network-resilience.md).
   handing the drag to the panel.
   `testBackgroundWorkPanelDragsDownAndMorphsBackIntoCapsule`.
   Rows keep titles on one line; subagents open their session; shells open
-  `ShellOutputView`.
+  `ShellOutputView`. Nested subagents are ordered depth-first beneath their
+  nearest listed ancestor (`SubagentTree`, keeping sibling order and skipping
+  idle unlisted intermediates via `familyParents`) with curved hairline rails
+  centered under each parent's orb, drawn as one opaque path with layer opacity
+  so junctions never compound over glass; visual indentation stops at 4 levels
+  (`SubagentTreeRow.maxVisualDepth`) so titles stay readable on a phone, and
+  flat lists draw no rails.
 - Count a shell once it outlives its tool call, is a user `!` command
   (`metadata.background`), or was listed with no owning call. Re-list
   (`GET /api/shell`, open session's directory only) on open, reconnect, and family switch.
@@ -1372,9 +1491,6 @@ extra attempts; the identity is observational only (network-resilience.md).
   lapse. Queued sends never move work; moved work isn't moved again; a failed call is
   silent and not retried. Voice steers do the same via
   `OpenCodeClient.moveToBackgroundBeforeSteer`.
-- The manual Move to Background action is hidden (`MoveToBackground.showsManualAction`
-  off; no 3 s timer runs). Turned on, it sits at the Working line's trailing end after a
-  foreground shell has run 3 s, with a VoiceOver action; no pill.
 
 ## Hide Unused Models (experimental `hideModels`, OC-510)
 

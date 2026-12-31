@@ -9,7 +9,7 @@ extension SessionView {
 
   var composerArea: some View {
     ComposerKeyboardMorph(
-      focused: messageFieldFocused || onePicker.searchFocused,
+      focused: messageFieldFocused || onePicker.searchFocused || commentingQuoteID != nil,
       expanded: composerPresentation.expanded,
       pinned: composerPinnedExpanded,
       reducedMotion: reducedMotion
@@ -27,6 +27,7 @@ extension SessionView {
     return VStack(spacing: pillGap) {
       composerPills
         .hiddenUnderComposerPanel(composerPanelCovers)
+        .hiddenWhileOpening(opening)
       if let error = store.settledRequestLoadError {
         ComposerBanner(
           systemImage: "exclamationmark.triangle.fill",
@@ -97,6 +98,7 @@ extension SessionView {
                 }
                 DraftProjectList(
                   identity: store.taskIdentity,
+                  server: store.server,
                   projects: store.recentProjects,
                   chosen: store.draftProject,
                   isComposing: isComposingDraft,
@@ -134,7 +136,7 @@ extension SessionView {
   private var composerPills: some View {
     composerPillStack
       .animation(composerColumnAnimation(opening: !queuedMessages.isEmpty), value: queuedMessages.map(\.id))
-      .animation(composerColumnAnimation(opening: store.hasBackgroundWork), value: store.hasBackgroundWork)
+      .animation(composerColumnAnimation(opening: hasCapsules), value: hasCapsules)
       .animation(composerColumnAnimation(opening: callCapsuleStatus != nil), value: callCapsuleStatus)
   }
 
@@ -148,7 +150,7 @@ extension SessionView {
 
   /// A panel grown out of the composer, or the Living Orb's card, stands over what sits above it.
   var composerPanelCovers: Bool {
-    onePicker.isOpen || autocompleteController.isOpen
+    onePicker.isOpen || (autocompleteController.isOpen && commentingQuoteID == nil)
       || floatingCallCovers
   }
 
@@ -165,7 +167,7 @@ extension SessionView {
     photoSheetShown: Bool = false,
     recentPeekShown: Bool = false,
     plusCameraExpanded: Bool = false,
-    showsBackgroundWork: Bool = false,
+    showsCapsulePanel: Bool = false,
     autocompleteShown: Bool = false,
     requestPanelTracking: Bool = false,
     requestPanelBottom: CGFloat? = nil,
@@ -174,7 +176,7 @@ extension SessionView {
   ) -> Bool {
     let covered = dictationHold != nil || attachmentMenu != .closed || attachmentMenuTouching
       || photoSheetShown || recentPeekShown || plusCameraExpanded
-      || showsBackgroundWork || autocompleteShown
+      || showsCapsulePanel || autocompleteShown
       || requestPanelTracking
     guard !covered else { return true }
     guard let start else { return false }
@@ -186,14 +188,14 @@ extension SessionView {
   var composerSwipeYields: Bool { composerSwipeYields(from: nil) }
 
   func composerSwipeYields(from start: CGPoint?) -> Bool {
-    onePicker.isShown || Self.composerSwipeYields(
+    onePicker.isShown || commentingQuoteID != nil || Self.composerSwipeYields(
       dictationHold: store.dictationHold,
       attachmentMenu: attachmentMenu,
       attachmentMenuTouching: attachmentMenuPress.isTouching,
       photoSheetShown: photoSheet.isShown,
       recentPeekShown: recentPeek.isShown,
       plusCameraExpanded: plusCamera.expanded,
-      showsBackgroundWork: showsBackgroundWork,
+      showsCapsulePanel: openCapsule != nil,
       autocompleteShown: autocompleteController.isShown,
       requestPanelTracking: requestPanelGesture.isTracking,
       requestPanelBottom: docksRequest ? attachmentMenuAnchors.composer.minY : nil,
@@ -203,7 +205,7 @@ extension SessionView {
   }
 
   var hasComposerPills: Bool {
-    store.hasBackgroundWork || !queuedMessages.isEmpty || callCapsuleStatus != nil
+    hasCapsules || !queuedMessages.isEmpty || callCapsuleStatus != nil
   }
 
   /// The call's status pill: reconnecting, or a lost call.
@@ -214,7 +216,7 @@ extension SessionView {
 
   /// The pill rows' layout and where Jump to latest stands: `ComposerPillRows`.
   @ViewBuilder private var composerPillStack: some View {
-    let hasActivity = store.hasBackgroundWork
+    let hasActivity = hasCapsules
     let hasQueued = !queuedMessages.isEmpty
     let callStatus = callCapsuleStatus
     if hasActivity || hasQueued || callStatus != nil {
@@ -222,10 +224,8 @@ extension SessionView {
         hasActivity: hasActivity,
         hasCall: callStatus != nil,
         hasQueued: hasQueued,
-        activity: { backgroundActivity },
-        activityProbe: { BackgroundWorkCapsuleSpace(
-          agents: store.activeSubagents.count, shells: store.backgroundShells.count, scripts: store.backgroundScripts.count
-        ) },
+        activity: { CapsuleSpaces(store: store, fit: $0) },
+        activityProbe: { CapsuleSpaces(store: store, fit: $0) },
         call: {
           if let callStatus {
             VoiceCallStatusCapsule(status: callStatus) { callStore?.send($0.action) }
@@ -252,16 +252,7 @@ extension SessionView {
       .passesDragsToTranscript(scrollEdgeBridge, isEnabled: isShown)
   }
 
-  /// The capsule's place in the pill row. The capsule itself, its glass,
-  /// tap and accessibility, is drawn by `backgroundWork` above, in the glass
-  /// container it morphs into the panel in.
-  private var backgroundActivity: some View {
-    BackgroundWorkCapsuleSpace(
-      agents: store.activeSubagents.count, shells: store.backgroundShells.count, scripts: store.backgroundScripts.count
-    )
-      .backgroundActivityAnchor()
-      .transition(.identity)
-  }
+  private var hasCapsules: Bool { store.hasBackgroundWork || store.goal != nil || !store.sideQuestions.isEmpty }
 
   func sendMessage(_ action: SessionFeature.Action = .sendTapped) {
     if case .returnKeyTapped = action, !canSend {
@@ -275,25 +266,50 @@ extension SessionView {
     if !store.pendingAttachments.isEmpty {
       SentImageFlight.probe("send flies=\(flies) uploading=\(store.isUploadingFiles) attachments=\(store.pendingAttachments.count)")
     }
+    // End any open inline keyboard dictation or IME session while the draft
+    // text still has its valid pre-clear length (#186).
+    (scrollEdgeBridge.sendTransition.input as? ImagePasteTextView)?.finishInputSessionForProgrammaticSend(keepingFocus: true)
     // The list lands it: on its bubble, its dim steering row, or the pill.
     let generation = store.sendGeneration
     #if DEBUG
     ComposerExpandTrace.shared.textInput = scrollEdgeBridge.sendTransition.input
     ComposerExpandTrace.shared.begin("send")
     #endif
+    let input = scrollEdgeBridge.sendTransition.input as? ImagePasteTextView
+    let hadDraft = !store.draft.isEmpty
+    let shrink = input?.sendShrinkAnimation(reduceMotion: reducedMotion)
     if scrollEdgeBridge.sendTransition.images.isActive {
       // The attachment row leaves under the same critical spring as its copies.
       // sendImageDuration is the 99.5% time; SwiftUI's duration is 2π / omega.
       // motion-allow: raw-spring -- signature Send: the row clears on its flying copies' own spring
       let clears: Animation = .spring(duration: TranscriptTunables.sendImageDuration.value * 2 * .pi / 7.43, bounce: 0)
-      withAnimation(reducedMotion ? Motion.reduced.animation(reduceMotion: true) : clears) { store.send(action) }
+      let animation = reducedMotion ? Motion.reduced.animation(reduceMotion: true) : clears
+      withAnimation(animation) { store.send(action) }
+      // Outside withAnimation so ComposerLineGrowthModifier upgrades the implicit
+      // layout transaction that carries invalidateIntrinsicContentSize (see ComposerTextInput).
+      if hadDraft, store.draft.isEmpty, shrink != nil { composerLineGrowth.trigger(animation) }
     } else {
       // A multiline draft's clear shrinks the composer on the flight's spring.
-      let input = scrollEdgeBridge.sendTransition.input as? ImagePasteTextView
-      withAnimation(input?.sendShrinkAnimation(reduceMotion: reducedMotion)) { store.send(action) }
+      withAnimation(shrink) { store.send(action) }
+      if hadDraft, store.draft.isEmpty, let shrink { composerLineGrowth.trigger(shrink) }
     }
     // Nothing went (a failed upload): the snapshot mustn't linger.
     if flies, store.sendGeneration == generation { scrollEdgeBridge.sendTransition.cancelPrepared() }
+  }
+
+  /// Dictation finishes asynchronously (`stopped` → `deferredSendReady`), so
+  /// snapshots are built when the row lands rather than held over the window
+  /// during finalization. Record unfolded thumbnail rects now so inline
+  /// dictation sends lift straight from their slots; folded sends fall back to
+  /// `composerFrame`.
+  func sendDictation(_ delivery: OpenCodeDelivery = .steer) {
+    if delivery != .queue, store.dictationHold == nil, !store.isUploadingFiles,
+       let composer = scrollEdgeBridge.composerFrame {
+      scrollEdgeBridge.sendTransition.images.rememberSources(store.pendingAttachments, relativeTo: composer)
+    } else {
+      scrollEdgeBridge.sendTransition.images.clearRememberedSources()
+    }
+    store.send(delivery == .queue ? .dictationQueueTapped : .dictationSendTapped)
   }
 
   /// Mid-run sends steer at the next step unless explicitly queued from the menu.
@@ -310,6 +326,7 @@ extension SessionView {
 
   private var hasNonLocationComposerAttachments: Bool {
     !store.pendingAttachments.isEmpty || !store.pendingFiles.isEmpty
+      || !store.pendingQuotes.isEmpty
       || !photoFlights.reservedAttachments.isEmpty
   }
 
@@ -317,6 +334,7 @@ extension SessionView {
   /// frame (`PhotoFlights.holdsReservedRow`) mount but don't open it yet.
   private var opensNonLocationAttachments: Bool {
     !store.pendingAttachments.isEmpty || !store.pendingFiles.isEmpty
+      || !store.pendingQuotes.isEmpty
       || (!photoFlights.reservedAttachments.isEmpty && !photoFlights.holdsReservedRow)
   }
 
@@ -417,14 +435,10 @@ extension SessionView {
     let docksRequest = docksRequest
     let showsRequestPanel = holdsRequestPanelRoom || lingersRequestPanel
     let (callRoom, showsCallRows) = callRowsRoom(showsRequestPanel: showsRequestPanel)
-    let showsAutocomplete = !showsRequestPanel && !showsCallRows
+    let commentingQuote = activeCommentingQuote(blocked: showsRequestPanel || docksRequest)
+    let showsAutocomplete = !showsRequestPanel && !showsCallRows && commentingQuote == nil
     let autocompleteExtent = showsCallRows ? callRoom : showsAutocomplete ? autocompleteController.glassExtent : 0
-    let base = ZStack(alignment: .bottom) {
-      // A pending request's panel grows up out of the composer on its
-      // glass, and the composer's row below it becomes your own answer.
-      composer
-        .composerSwap(reducedMotion: reducedMotion)
-    }
+    let base = composerOrQuoteComment(commentingQuote)
     .composerSurface(
       panel: composerSurfacePanel(docksRequest: docksRequest, showsRequestPanel: showsRequestPanel, showsCallRows: showsCallRows),
       // Laid out from its arrival until its glass has folded.
@@ -478,6 +492,7 @@ extension SessionView {
       // The keyboard never carries over: the message's into an answer, or
       // an answer's back into the message.
       messageFieldFocused = false
+      if docked { commentingQuoteID = nil }
       requestPanelFold &+= 1
       guard docked else { return requestPanelLeft() }
       requestPanelIdentity = store.taskIdentity
@@ -487,7 +502,7 @@ extension SessionView {
       // changed it meanwhile (its fold, a page) wasn't followed: its height
       // may never change again, so the glass takes it as laid out now.
       if let height = requestPanelGesture.laidOut { followRequestPanel(height: height) }
-      showsBackgroundWork = false
+      openCapsule = nil
       // The call's card makes way in `floatingCallCoverage`.
       if attachmentMenu != .closed {
         withAnimation(AttachmentMenuMotion.close(reduceMotion: reducedMotion)) { attachmentMenu = .closed }
@@ -679,6 +694,8 @@ extension SessionView {
   }
 
   func resetRequestPanel() {
+    // Nothing docked, held or folding: another session in its place draws nothing again.
+    guard opening == nil || docksRequest || requestPanelIdentity != nil || requestPanelLingers || requestRoomHeld || requestPanelHeight != 0 else { return }
     requestPanelGesture.reset()
     requestPanelFold &+= 1
     requestPanelIdentity = docksRequest ? store.taskIdentity : nil
@@ -693,10 +710,10 @@ extension SessionView {
 
   func resetDictationPresentation() {
     let recording = store.isPreparingDictation || store.isDictating || store.dictationHold != nil
-    dictationRetention.syncIdentity(store.taskIdentity, activeHold: store.dictationHold, recording: recording)
+    syncDictationRetention(recording: recording)
     if store.dictationHold == nil {
       dictationHoldVisuals.end()
-      heldComposerPresentation = nil
+      if opening == nil || heldComposerPresentation != nil { heldComposerPresentation = nil }
     }
   }
 
@@ -783,7 +800,7 @@ extension SessionView {
               : AttachmentRemoval.transition(reduceMotion: reducedMotion)))
             .animation(rowFade) { $0.opacity(recording ? 0 : 1) }
             .allowsHitTesting(!recording && !scrollEdgeBridge.sendTransition.images.isSending)
-            .accessibilityHidden(recording || scrollEdgeBridge.sendTransition.images.isSending)
+            .accessibilityHidden(recording || commentingQuoteID != nil || scrollEdgeBridge.sendTransition.images.isSending)
             .composerFolds()
         }
 
@@ -850,6 +867,8 @@ extension SessionView {
                   onCommandReturn: {
                     guard !recording else { return }
                     if store.isAnsweringRequest {
+                      (scrollEdgeBridge.sendTransition.input as? ImagePasteTextView)?
+                        .finishInputSessionForProgrammaticSend(keepingFocus: true)
                       store.send(.commandReturnTapped, animation: requestMotion)
                     } else if !imageImporter.isLoading {
                       sendMessage(.commandReturnTapped)
@@ -859,8 +878,9 @@ extension SessionView {
                     guard !recording else { return }
                     store.send(.nonSendNewlineInserted($0))
                   },
+                  onLineGrowth: recording ? nil : { composerLineGrowth.trigger($0) },
                   onDropTargetedChange: { isImageDropTargeted = $0 },
-                  refusesFocus: { [onePicker, covered = floatingCallCovers] in onePicker.isOpen || covered },
+                  refusesFocus: { [onePicker, covered = floatingCallCovers || commentingQuoteID != nil] in onePicker.isOpen || covered },
                   returnKeySends: store.returnKeySends,
                   sendTransition: scrollEdgeBridge.sendTransition,
                   autocompleteBridge: configuredAutocompleteBridge,
@@ -879,7 +899,7 @@ extension SessionView {
           .background { if ComposerExpandTrace.isEnabled { ComposerExpandProbeView(role: .input) } }
           #endif
           .animation(rowFade) { $0.opacity(recording ? 0 : 1) }
-          .accessibilityHidden(recording)
+          .accessibilityHidden(recording || commentingQuoteID != nil)
           // In a leaf of its own: only it observes every keystroke.
           .modifier(ComposerDraftWatch(store: store) { old, new in
             // The photo sheet rests on the keyboard over the field: typing
@@ -889,8 +909,14 @@ extension SessionView {
             // appended "\n" is the return key (pastes never match this shape).
             guard store.returnKeySends,
                   store.nonSendNewlineDraft != new,
-                  new == old + "\n" else { return }
-            if store.isAnsweringRequest { store.send(.returnKeyTapped, animation: requestMotion) } else { sendMessage(.returnKeyTapped) }
+                  ImagePasteTextView.isSingleAppendedNewline(new, after: old) else { return }
+            if store.isAnsweringRequest {
+              (scrollEdgeBridge.sendTransition.input as? ImagePasteTextView)?
+                .finishInputSessionForProgrammaticSend(keepingFocus: true)
+              store.send(.returnKeyTapped, animation: requestMotion)
+            } else {
+              sendMessage(.returnKeyTapped)
+            }
           })
 
           // While dictating, + stays as the recording's ×. Answering, the
@@ -938,7 +964,7 @@ extension SessionView {
           .animation(rowFade) { $0.opacity(recording ? 0 : 1) }
           // The bar replaces these, the run's Stop included, so its own ■
           // (Stop recording) is the only Stop while dictating.
-          .accessibilityHidden(recording)
+          .accessibilityHidden(recording || commentingQuoteID != nil)
         }
         .overlay(alignment: .bottom) {
           if let hold = shownDictationHold {
@@ -952,7 +978,7 @@ extension SessionView {
               ),
               // The words land in the draft; the keyboard stays as it was.
               onStop: { store.send(.dictationInsertTapped) },
-              onSend: { store.send($0 == .queue ? .dictationQueueTapped : .dictationSendTapped) }
+              onSend: { sendDictation($0) }
             )
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(dictationRowSpace)) } action: { dictationBarFrame = $0 }
             #if DEBUG
@@ -1080,15 +1106,13 @@ extension SessionView {
       importPickedFiles(urls)
     }
     .fullScreenCover(isPresented: $showsAttachmentCamera) {
-      AttachmentCameraView(
-        onCapture: { data in
+      FullScreenAttachmentCameraCover(
+        onCapture: { data, container in
           showsAttachmentCamera = false
-          startImageImport([.data(data)], onAdded: focusComposer)
+          captureCameraPhoto(data, in: container)
         },
         onBack: { showsAttachmentCamera = false }
       )
-      .background(Color.black, ignoresSafeAreaEdges: .all)
-      .environment(\.colorScheme, .dark)
     }
   }
 }
@@ -1105,6 +1129,27 @@ struct ComposerDraftWatch: ViewModifier {
   }
 }
 
+/// Notifies `ComposerLineGrowthModifier` when the field's line height changes
+/// on a spring, keeping `SessionView` and `composer` unsubscribed from `store.draft`.
+@MainActor @Observable
+final class ComposerLineGrowthState {
+  nonisolated deinit {}  // swiftlang/swift#88036; see ConnectionMonitor
+  private(set) var generation = 0
+  @ObservationIgnored private(set) var animation: Animation?
+
+  func trigger(_ animation: Animation) {
+    self.animation = animation
+    generation &+= 1
+  }
+}
+
+struct ComposerLineGrowthModifier: ViewModifier {
+  let state: ComposerLineGrowthState
+  func body(content: Content) -> some View {
+    content.animation(state.animation, value: state.generation)
+  }
+}
+
 /// Hosts the message field in an observation scope of its own: it reads
 /// the draft, so a keystroke re-runs only this and the field's update, and
 /// text set in code (Quote, dictation, a send's clear) still reaches the
@@ -1116,6 +1161,28 @@ struct ComposerFieldScope<Content: View>: View {
   var body: some View {
     let _ = store.draft
     content()
+  }
+}
+
+/// Captures the full-screen viewfinder's global bounds without consuming safe
+/// areas so `captureCameraPhoto(_:in:)` can fly the photo down into the composer.
+private struct FullScreenAttachmentCameraCover: View {
+  let onCapture: (Data, CGRect) -> Void
+  let onBack: () -> Void
+  @State private var containerFrame: CGRect = .zero
+
+  var body: some View {
+    AttachmentCameraView(
+      onCapture: { data in onCapture(data, containerFrame) },
+      onBack: onBack
+    )
+    .background {
+      Color.clear
+        .ignoresSafeArea()
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { containerFrame = $0 }
+    }
+    .background(Color.black, ignoresSafeAreaEdges: .all)
+    .environment(\.colorScheme, .dark)
   }
 }
 

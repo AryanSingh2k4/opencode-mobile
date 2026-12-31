@@ -96,6 +96,8 @@ internal inline fun <reified T> encodedBody(value: T, name: String = "request"):
 internal fun <T> decoded(data: ByteArray, name: String = "server response", decode: (JsonElement) -> T): T =
     try { decode(WireJson.parseToJsonElement(data.decodeToString())) } catch (_: Exception) {
         throw OpenCodeClientError("The $name does not match the current OpenCode V2 contract.")
+    } catch (_: OutOfMemoryError) {
+        throw OpenCodeClientError(localized(R.string.server_error_response_too_large))
     }
 
 internal fun <T> decoded(data: ByteArray, serializer: KSerializer<T>, name: String = "server response"): T =
@@ -162,12 +164,12 @@ internal fun statusError(
     status: Int,
     retryAfterHeader: String?,
     locationMissing: Boolean = false,
-    commandFailure: String? = null,
+    requestFailure: String? = null,
 ): OpenCodeClientError = OpenCodeClientError(
     message = when {
         status == 401 -> localized(R.string.server_error_credentials_rejected)
         locationMissing -> OpenCodeClientError.FOLDER_GONE_MESSAGE
-        commandFailure != null -> commandFailure
+        requestFailure != null -> requestFailure
         else -> localized(R.string.server_error_http_status, status)
     },
     statusCode = status,
@@ -337,8 +339,8 @@ private suspend fun performOnce(
         AppLog.network.notice {
             "$method ${loggablePath(path)}: HTTP ${response.code}${if (locationMissing) " (location missing)" else ""} after ${(clock.now() - started).logSummary}"
         }
-        val commandFailure = OpenCodeClientError.commandFailureMessage(response.body)
-        throw statusError(response.code, response.headers["Retry-After"], locationMissing, commandFailure)
+        val requestFailure = OpenCodeClientError.requestFailureMessage(response.body)
+        throw statusError(response.code, response.headers["Retry-After"], locationMissing, requestFailure)
     }
     ServerContact.shared.heard(server.persistenceID, response.url)
     link.noteAnswer(if (isConnectionProbe) null else server.persistenceID)

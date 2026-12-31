@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">Прикажи излаз shell-а</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">Прикажи циљ</string>
+    <string name="session_goal_capsule">Циљ</string>
     <string name="session_goal_following">Праћење циља</string>
     <string name="session_goal_paused">Циљ је паузиран</string>
     <string name="session_goal_reached">Циљ је достигнут</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">Непрочитано</string>
     <string name="session_mute">Утишај</string>
     <string name="session_muted">Утишано</string>
+    <string name="session_open_at_launch">Отвори при покретању</string>
     <string name="session_compact">Цомпацт</string>
     <string name="session_fork">Нова грана</string>
     <string name="session_toggle_on_description">Укључено</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">Отвори фотографију преко целог екрана</string>
     <string name="session_attachment_image_description">Приложена слика %1$d</string>
     <string name="session_attachment_video_description">Приложени видео %1$d</string>
+    <string name="session_attachment_video_file_description">Приложени видео %1$s</string>
+    <string name="session_attachment_open_video_label">Пусти видео преко целог екрана</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">Ваш одговор</string>
     <string name="session_answer_own_type_label">Упишите или издиктирајте свој одговор</string>
@@ -140,6 +144,7 @@
     <string name="session_message_placeholder">Порука</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">Назад на главну сесију</string>
+    <string name="session_subagent_main_session">Главна сесија</string>
     <string name="session_header_open_from_catch_up_label">Отвори сесију и изађи из прегледа новости</string>
     <string name="session_header_show_details_label">Прикажи детаље сесије</string>
     <string name="session_header_idle_description">Мирује</string>
@@ -168,9 +173,8 @@
     <string name="session_shell_load_earlier">Учитај раније</string>
     <string name="session_shell_output_unavailable_title">Излаз није доступан</string>
     <string name="session_shell_output_unavailable_message">Сервер више нема излаз овог shell-а.</string>
-    <string name="session_shell_no_output_yet_title">Још нема излаза</string>
     <string name="session_shell_no_output_title">Нема излаза</string>
-    <string name="session_shell_no_output_yet_message">Излаз се појављује овде док га команда исписује.</string>
+    <string name="session_shell_waiting_for_output">Чека се излаз…</string>
     <string name="session_shell_status_stopping">Заустављање…</string>
     <string name="session_shell_status_unavailable">Недоступно</string>
     <string name="session_shell_status_interrupted">Прекинут</string>
@@ -229,6 +233,11 @@
         <item quantity="few">%1$d скрипте</item>
         <item quantity="other">%1$d скрипти</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="one">%1$d у позадини</item>
+        <item quantity="few">%1$d у позадини</item>
+        <item quantity="other">%1$d у позадини</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">%1$dс</string>
     <string name="session_background_work_elapsed_minutes">%1$dм %2$sс</string>
@@ -247,6 +256,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">Поновно повезивање са %1$s…</string>
+    <string name="session_call_reconnecting">Поновно повезивање…</string>
     <string name="session_server_connect_failed">Повезивање са %1$s није успело</string>
     <string name="session_server_sign_in_failed">Пријава на %1$s није успела</string>
     <string name="session_server_pair_again">Поново упари</string>
@@ -276,6 +286,7 @@
     <string name="session_undo_message_failed">Поништавање поруке није успело: %1$s</string>
     <string name="session_revert_failed">Враћање није успело</string>
     <string name="session_revert_failed_details">Враћање није успело: %1$s</string>
+    <string name="session_request_reply_refused">Сервер је одбио овај одговор</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">Преименовање сесије није успело</string>
@@ -315,6 +326,9 @@
     <string name="session_starter_project_purpose">Чему служи овај пројекат?</string>
     <string name="session_starter_code_tour">Укратко ме проведи кроз код</string>
     <string name="session_starter_recent_changes">Шта се овде недавно променило?</string>
+    <string name="session_starter_get_set_up">Помози ми да подесим OpenCode</string>
+    <string name="session_starter_what_can_you_do">У чему можеш да ми помогнеш?</string>
+    <string name="session_starter_organize_plan">Помози ми да организујем листу или план</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">Освежавање излаза није успело</string>

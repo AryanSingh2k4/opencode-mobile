@@ -22,6 +22,12 @@
     <string name="drawer_new_session">New Session</string>
     <string name="drawer_start_voice_call_description">Start Voice Call</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Sessions</string>
+    <string name="drawer_shortcut_search">Search Sessions</string>
+    <string name="drawer_shortcut_previous">Previous Session</string>
+    <string name="drawer_shortcut_next">Next Session</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Archived</string>
     <string name="drawer_archived_search_placeholder">Search Archived</string>
@@ -38,7 +44,6 @@
     <string name="drawer_mark_as_unread">Mark as Unread</string>
     <string name="drawer_mute">Mute</string>
     <string name="drawer_unmute">Unmute</string>
-    <string name="drawer_hide">Hide</string>
     <string name="drawer_unhide">Unhide</string>
     <string name="drawer_move_up">Move Up</string>
     <string name="drawer_move_down">Move Down</string>
@@ -142,6 +147,7 @@
         <item quantity="one">Couldn’t delete %1$d session</item>
         <item quantity="other">Couldn’t delete %1$d sessions</item>
     </plurals>
+    <string name="drawer_rename_session_error">Couldn’t rename “%1$s”</string>
     <string name="drawer_archive_error">Couldn’t archive “%1$s”</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">Couldn’t archive %1$d session</item>

@@ -22,6 +22,7 @@ struct RequestReviewView: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 16) {
           if let form {
+            if let message = form.message { Text(verbatim: message) }
             ForEach(fields) { field in formField(field, form: form) }
             if let origin = RequestDockAnswer.origin(for: form, currentSessionID: store.session?.id, familySessions: store.familySessions) {
               Text("Requested by \(origin)")
@@ -175,6 +176,7 @@ struct RequestReviewView: View {
           let title = store.requestDock.replyFailureTitle(id, isForm: true)
           RequestErrorLine(title ?? error, detail: title == nil ? nil : error)
         }
+        let settled = store.requestDock.requestFailures[id]?.isSettled == true
         HStack(spacing: 12) {
           Button("Dismiss") {
             answerFocused = false
@@ -182,6 +184,7 @@ struct RequestReviewView: View {
             store.send(.formCancelTapped(id, message: store.isAnsweringRequest ? store.draft : nil))
           }
           .openCodeSecondaryButton()
+          .disabled(responding)
           .accessibilityIdentifier("request-sheet-dismiss")
           Spacer(minLength: 0)
           Button {
@@ -193,12 +196,12 @@ struct RequestReviewView: View {
           .openCodePrimaryButton()
           .tint(Color(.label))
           .foregroundStyle(Color(.systemBackground))
+          .disabled(responding || settled)
           .accessibilityLabel("Send")
           .accessibilityIdentifier("request-send")
         }
         .controlSize(.large)
         .lineLimit(1)
-        .disabled(responding)
       }
       .font(.subheadline.weight(.medium))
       .padding(.horizontal, 20)

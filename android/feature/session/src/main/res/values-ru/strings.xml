@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">Показать вывод оболочки</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">Показать цель</string>
+    <string name="session_goal_capsule">Цель</string>
     <string name="session_goal_following">Работа над целью</string>
     <string name="session_goal_paused">Цель на паузе</string>
     <string name="session_goal_reached">Цель достигнута</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">Непрочитанная</string>
     <string name="session_mute">Отключить уведомления</string>
     <string name="session_muted">Уведомления отключены</string>
+    <string name="session_open_at_launch">Открывать при запуске</string>
     <string name="session_compact">Сжать сессию</string>
     <string name="session_fork">Создать ответвление</string>
     <string name="session_toggle_on_description">Включено</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">Открыть фото на весь экран</string>
     <string name="session_attachment_image_description">Вложенное изображение %1$d</string>
     <string name="session_attachment_video_description">Вложенное видео %1$d</string>
+    <string name="session_attachment_video_file_description">Вложенное видео %1$s</string>
+    <string name="session_attachment_open_video_label">Воспроизвести видео на весь экран</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">Свой ответ</string>
     <string name="session_answer_own_type_label">Введите или продиктуйте свой ответ</string>
@@ -142,6 +146,7 @@
     <string name="session_message_placeholder">Сообщение</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">Вернуться к основной сессии</string>
+    <string name="session_subagent_main_session">Основная сессия</string>
     <string name="session_header_open_from_catch_up_label">Открыть сессию и выйти из обзора обновлений</string>
     <string name="session_header_show_details_label">Показать сведения о сессии</string>
     <string name="session_header_idle_description">Бездействует</string>
@@ -170,9 +175,8 @@
     <string name="session_shell_load_earlier">Загрузить предыдущий вывод</string>
     <string name="session_shell_output_unavailable_title">Вывод недоступен</string>
     <string name="session_shell_output_unavailable_message">На сервере больше нет вывода этой оболочки.</string>
-    <string name="session_shell_no_output_yet_title">Вывода пока нет</string>
     <string name="session_shell_no_output_title">Нет вывода</string>
-    <string name="session_shell_no_output_yet_message">Вывод команды появляется здесь по мере выполнения.</string>
+    <string name="session_shell_waiting_for_output">Ожидание вывода…</string>
     <string name="session_shell_status_stopping">Остановка…</string>
     <string name="session_shell_status_unavailable">Недоступно</string>
     <string name="session_shell_status_interrupted">Прервано</string>
@@ -237,6 +241,12 @@
         <item quantity="many">%1$d скриптов</item>
         <item quantity="other">%1$d скрипта</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="one">%1$d в фоне</item>
+        <item quantity="few">%1$d в фоне</item>
+        <item quantity="many">%1$d в фоне</item>
+        <item quantity="other">%1$d в фоне</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">%1$d с</string>
     <string name="session_background_work_elapsed_minutes">%1$d мин %2$s с</string>
@@ -255,6 +265,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">Повторное подключение к %1$s…</string>
+    <string name="session_call_reconnecting">Повторное подключение…</string>
     <string name="session_server_connect_failed">Не удалось подключиться к %1$s</string>
     <string name="session_server_sign_in_failed">Не удалось войти на %1$s</string>
     <string name="session_server_pair_again">Создать пару снова</string>
@@ -284,6 +295,7 @@
     <string name="session_undo_message_failed">Не удалось отменить сообщение: %1$s</string>
     <string name="session_revert_failed">Не удалось сбросить изменения</string>
     <string name="session_revert_failed_details">Не удалось сбросить изменения: %1$s</string>
+    <string name="session_request_reply_refused">Сервер отклонил этот ответ</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">Не удалось переименовать сессию</string>
@@ -325,6 +337,9 @@
     <string name="session_starter_project_purpose">Что делает этот проект?</string>
     <string name="session_starter_code_tour">Кратко расскажи, как устроен код</string>
     <string name="session_starter_recent_changes">Что здесь недавно изменилось?</string>
+    <string name="session_starter_get_set_up">Помоги настроить OpenCode</string>
+    <string name="session_starter_what_can_you_do">Чем ты можешь помочь?</string>
+    <string name="session_starter_organize_plan">Помоги составить список или план</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">Не удалось обновить вывод</string>

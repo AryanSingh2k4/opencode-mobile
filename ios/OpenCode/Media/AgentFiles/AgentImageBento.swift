@@ -1,8 +1,8 @@
 import QuartzCore
 import SwiftUI
 
-/// How a batch of a reply's images is arranged (Image Previews, round 3): one image full width
-/// up to `loneMaxHeight`; two side by side, or stacked when both are wide; three as a hero beside
+/// How a batch of a reply's images is arranged (Image Previews, round 3): one image at its own
+/// shape, full width up to `loneMaxHeight`; two side by side, or stacked when both are wide; three as a hero beside
 /// (or above) the other two; four or more as a mixed grid of justified rows. Each
 /// candidate arrangement is solved for the images' own shapes, and the one
 /// that crops least and stands closest to a comfortable height wins, ties to
@@ -26,12 +26,10 @@ nonisolated struct AgentImageBento: Equatable {
   let height: CGFloat
   var frames: [CGRect] { tiles.map(\.frame) }
 
-  /// Shapes are laid out within this range; a stranger one shows whole in its tile.
+  /// Shapes are laid out within this range; a stranger one fills a tile at its edge.
   static let aspects: ClosedRange<CGFloat> = JustifiedImageRows.aspects
-  /// A tile cropping more than this shows its image whole instead (`fits`).
-  static let maxCrop: CGFloat = 0.3
 
-  init(aspects raw: [CGFloat], width: CGFloat, spacing: CGFloat = 4, loneMaxHeight: CGFloat = 360) {
+  init(aspects raw: [CGFloat], width: CGFloat, spacing: CGFloat = 4, loneMaxHeight: CGFloat = MediaFrame.inlineImageMaxHeight) {
     let aspects = raw.map { $0.isFinite && $0 > 0 ? min(max($0, Self.aspects.lowerBound), Self.aspects.upperBound) : 1 }
     guard !aspects.isEmpty, width > 0 else {
       arrangement = .single
@@ -74,12 +72,6 @@ nonisolated struct AgentImageBento: Equatable {
     return 1 - min(ratio, 1 / ratio)
   }
 
-  /// Whether an image of shape `aspect` shows whole in a tile of `size`
-  /// (letterboxed on the tile) rather than filling it.
-  static func fits(_ size: CGSize, aspect: CGFloat) -> Bool {
-    !aspects.contains(aspect) || crop(size, aspect: aspect) > maxCrop
-  }
-
   private struct Solver {
     let aspects: [CGFloat]
     let width: CGFloat
@@ -107,22 +99,17 @@ nonisolated struct AgentImageBento: Equatable {
       }
     }
 
-    /// Full width up to `loneMaxHeight`. A tall image that would stand much
-    /// narrower keeps its shape and its width, leading; one only a little
-    /// narrower fills the width, cropping gently.
+    /// Its own shape, leading: full width unless that would stand it past
+    /// `loneMaxHeight`. Never stretched, never cropped.
     func single() -> [CGRect] {
-      let aspect = aspects[0]
-      let natural = width / aspect
-      guard natural > loneMaxHeight else { return [CGRect(x: 0, y: 0, width: width, height: natural)] }
-      let w = loneMaxHeight * aspect
-      return [CGRect(x: 0, y: 0, width: w >= width * 0.8 ? width : w, height: loneMaxHeight)]
+      [CGRect(origin: .zero, size: MediaFrame.fittedImageSize(aspect: aspects[0], columnWidth: width, maxHeight: loneMaxHeight))]
     }
 
     /// `indices` side by side across `width`, sharing one height: their own
     /// height, kept between a third of the width and the tallest allowed,
     /// with no tile narrower than `minTile`.
     func row(_ indices: [Int], x: CGFloat = 0, y: CGFloat, width: CGFloat, height: CGFloat? = nil) -> (frames: [CGRect], natural: CGFloat) {
-      let room = width - spacing * CGFloat(indices.count - 1)
+      let room = max(0, width - spacing * CGFloat(indices.count - 1))
       let floor = min(minTile, room / CGFloat(max(indices.count, 1)))
       var widths = [CGFloat](repeating: 0, count: indices.count)
       var locked = [Bool](repeating: false, count: indices.count)
@@ -151,7 +138,7 @@ nonisolated struct AgentImageBento: Equatable {
       var left = x
       for (n, w) in widths.enumerated() {
         // The last tile takes what's left, so the row ends exactly at its edge.
-        let tileWidth = n == indices.count - 1 ? x + width - left : w
+        let tileWidth = max(0, n == indices.count - 1 ? x + width - left : w)
         frames.append(CGRect(x: left, y: y, width: tileWidth, height: h))
         left += tileWidth + spacing
       }
@@ -185,15 +172,15 @@ nonisolated struct AgentImageBento: Equatable {
       let share = lead / width
       if !(0.45...0.72).contains(share) || stack <= 0 {
         lead = width * min(max(share.isFinite ? share : 0.6, 0.45), 0.72)
-        stack = width - spacing - lead
+        stack = max(0, width - spacing - lead)
       }
       let height = lead / hero
       var frames = [CGRect(x: 0, y: 0, width: lead, height: height)]
       // The stack fills the hero's height, each tile by its own shape.
-      let room = height - gaps
+      let room = max(0, height - gaps)
       var top: CGFloat = 0
       for (n, index) in rest.enumerated() {
-        let h = n == rest.count - 1 ? height - top : room * (1 / aspects[index]) / inverse
+        let h = max(0, n == rest.count - 1 ? height - top : room * (1 / aspects[index]) / inverse)
         frames.append(CGRect(x: lead + spacing, y: top, width: stack, height: h))
         top += h + spacing
       }
@@ -295,7 +282,7 @@ nonisolated struct AgentImageBento: Equatable {
 struct AgentImageBentoLayout: Layout {
   let aspects: [CGFloat]
   var spacing: CGFloat = 4
-  var loneMaxHeight: CGFloat = 360
+  var loneMaxHeight = MediaFrame.inlineImageMaxHeight
 
   struct Cache {
     var width: CGFloat = -1
@@ -307,17 +294,25 @@ struct AgentImageBentoLayout: Layout {
   func updateCache(_ cache: inout Cache, subviews: Subviews) { cache = Cache() }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
-    let width = proposal.width ?? 360
+    let width = max(0, proposal.width ?? 360)
     let bento = bento(width: width, cache: &cache)
     // A lone tall image stands narrower than the width: the bento is its size.
     return CGSize(width: bento.frames.map(\.maxX).max() ?? width, height: bento.height)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-    let bento = bento(width: proposal.width ?? bounds.width, cache: &cache)
-    for (index, subview) in subviews.enumerated() where index < bento.tiles.count {
+    let width = proposal.width ?? bounds.width
+    let bento = bento(width: width, cache: &cache)
+    for (index, subview) in subviews.enumerated() {
+      guard width > 0, bounds.width > 0, index < bento.tiles.count else {
+        subview.place(at: bounds.origin, proposal: .zero)
+        continue
+      }
       let frame = bento.tiles[index].frame
-      subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
+      subview.place(
+        at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+        proposal: ProposedViewSize(width: max(0, frame.width), height: max(0, frame.height))
+      )
     }
   }
 

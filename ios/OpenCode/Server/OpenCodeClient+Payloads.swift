@@ -21,6 +21,12 @@ nonisolated extension OpenCodeClient {
     }
   }
 
+  /// A value that reads as none when its shape is unknown.
+  struct Lenient<Value: Decodable & Sendable>: Decodable, Sendable {
+    var value: Value?
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
+  }
+
   struct DataPayload<Value: Decodable & Sendable>: Decodable, Sendable {
     var data: Value
   }
@@ -60,6 +66,7 @@ nonisolated extension OpenCodeClient {
     var sessionID: String
     var status: String
     var childSessionID: String?
+    var persistent: Bool?
     var time: Time?
 
     struct Time: Decodable, Sendable {
@@ -73,6 +80,7 @@ nonisolated extension OpenCodeClient {
         sessionID: sessionID,
         childSessionID: childSessionID,
         isRunning: status == "running",
+        isPersistent: persistent == true,
         startedAt: time?.started.map { Date(timeIntervalSince1970: $0 / 1_000) }
       )
     }
@@ -83,9 +91,12 @@ nonisolated extension OpenCodeClient {
   /// V2 `GET /api/info`: the fields every V2 server sends, and the
   /// addresses it listens on.
   struct ServerInfoPayload: Decodable, Sendable {
+    struct Paths: Decodable, Sendable { var tmp: String }
     var version: String
     var pid: Int
     var urls: [String]?
+    var hostname: String? = nil
+    var paths: Paths? = nil
 
     /// See `requestHealth`; `server.url` is the address that answered. A
     /// password, or a server with one address, needs nothing more. Without a
@@ -139,12 +150,6 @@ nonisolated extension OpenCodeClient {
     }
   }
 
-  struct InfoPayload: Decodable {
-    struct Paths: Decodable { var tmp: String }
-    var urls: [String]?
-    var paths: Paths?
-  }
-
   struct ProjectPayload: Decodable, Sendable {
     var id: String
     var canonical: String
@@ -176,6 +181,7 @@ nonisolated extension OpenCodeClient {
     var cost: Double?
     var metadata: SessionMetadataPayload?
     var revert: RevertPayload?
+    var outcome: String?
   }
 
   struct RevertPayload: Decodable, Sendable { var messageID: String }
@@ -194,6 +200,17 @@ nonisolated extension OpenCodeClient {
     }
   }
 
+  struct ProviderInfoPayload: Decodable, Sendable {
+    var id: String
+    var name: String?
+
+    var displayName: String? {
+      guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !name.isEmpty, name != id, !(id == "opencode" && name == "OpenCode Zen") else { return nil }
+      return name
+    }
+  }
+
   struct ModelInfoPayload: Decodable, Sendable {
     struct Capabilities: Decodable, Sendable { var input: [String]? }
     struct Limit: Decodable, Sendable { var context: Int? }
@@ -205,17 +222,52 @@ nonisolated extension OpenCodeClient {
     var name: String
     var enabled: Bool
     var status: String
+    var `package`: String?
     var capabilities: Capabilities?
     var limit: Limit?
     var variants: [Variant]?
 
-    var model: OpenCodeModel {
-      OpenCodeModel(
-        modelID: modelID, providerID: providerID, name: name, inputs: Set(capabilities?.input ?? []),
+    // An audio-capable model behind a Chat Completions route still receives
+    // an unsupported-file error. Mirror the server's audio protocol gate.
+    func acceptsAudio(on version: String?) -> Bool {
+      guard let version, capabilities?.input?.contains("audio") == true else { return false }
+      let responses: Bool
+      switch `package` {
+      case "@opencode/ai/providers/google",
+           "@opencode/ai/providers/google/interactions",
+           "@opencode/ai/providers/google-vertex",
+           "@opencode/ai/providers/google-vertex/gemini",
+           "@opencode/ai/providers/google-vertex/interactions":
+        responses = false
+      case "@opencode/ai/providers/openai",
+           "@opencode/ai/providers/openai/responses",
+           "@opencode/ai/providers/openai-compatible/responses",
+           "@opencode/ai/providers/azure",
+           "@opencode/ai/providers/azure/responses",
+           "@opencode/ai/providers/google-vertex/responses":
+        responses = true
+      default: return false
+      }
+      // 2.5.1 supported Gemini; Responses landed afterwards (#70188).
+      // 1437 is a verified dev build. Unknown builds fall back to text.
+      if version.hasPrefix("0.0.0-dev-") {
+        return (Int(version.dropFirst("0.0.0-dev-".count)) ?? 0) >= 1437
+      }
+      let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+      guard parts.count == 3, let major = Int(parts[0]), let minor = Int(parts[1]), let patch = Int(parts[2]) else { return false }
+      return (major, minor, patch) >= (2, 5, responses ? 2 : 1)
+    }
+
+    func model(on version: String?, providerNames: [String: String] = [:]) -> OpenCodeModel {
+      var inputs = Set(capabilities?.input ?? [])
+      if !acceptsAudio(on: version) { inputs.remove("audio") }
+      return OpenCodeModel(
+        modelID: modelID, providerID: providerID, name: name, inputs: inputs,
         contextLimit: limit?.context.flatMap { $0 > 0 ? $0 : nil },
         catalogID: id.flatMap { $0 == modelID ? nil : $0 },
         variants: (variants ?? []).map(\.id).filter { $0 != "default" },
-        canonicalProviderID: canonical
+        canonicalProviderID: canonical,
+        providerName: providerNames[providerID]
       )
     }
   }
@@ -262,6 +314,7 @@ nonisolated extension OpenCodeClient {
     var viewed: Int64?
     /// Set (epoch milliseconds) while the session is archived.
     var archived: Double?
+    var busy: Double?
   }
 
   struct LocationPayload: Decodable, Sendable {
@@ -309,10 +362,17 @@ nonisolated extension OpenCodeClient {
     var retry: RetryPayload?
     /// `idle`: how the run ended (`succeeded`, `failed`, `interrupted`).
     var outcome: String?
+    /// Decoded when an error carries `retryAfterMs` so reset time anchors to message time.
+    var time: MessageTimePayload?
+
+    struct MessageTimePayload: Decodable, Hashable, Sendable {
+      var created: Double?
+      var completed: Double?
+    }
 
     private enum CodingKeys: String, CodingKey {
       case id, type, text, description, metadata, command, shellID, status, exit, output, name
-      case content, error, files, summary, providerContext, tokens, model, previous, retry, outcome
+      case content, error, files, summary, providerContext, tokens, model, previous, retry, outcome, time
     }
 
     init(from decoder: any Decoder) throws {
@@ -327,6 +387,9 @@ nonisolated extension OpenCodeClient {
       case "assistant":
         content = try c.decodeIfPresent([ContentPartPayload].self, forKey: .content)
         error = try c.decodeIfPresent(ErrorPayload.self, forKey: .error)
+        if error?.retryAfterMs != nil {
+          time = try c.decodeIfPresent(MessageTimePayload.self, forKey: .time)
+        }
         retry = try c.decodeIfPresent(RetryPayload.self, forKey: .retry)
         tokens = try c.decodeIfPresent(TokensPayload.self, forKey: .tokens)
         model = try c.decodeIfPresent(ModelRefPayload.self, forKey: .model)
@@ -355,6 +418,9 @@ nonisolated extension OpenCodeClient {
         outcome = try c.decodeIfPresent(String.self, forKey: .outcome)
         if outcome == "failed" {
           error = try c.decodeIfPresent(ErrorPayload.self, forKey: .error)
+          if error?.retryAfterMs != nil {
+            time = try c.decodeIfPresent(MessageTimePayload.self, forKey: .time)
+          }
         }
       default:
         break
@@ -378,6 +444,12 @@ nonisolated extension OpenCodeClient {
   }
 
   struct ShellOutputPayload: Decodable, Hashable, Sendable { var output: String }
+
+  nonisolated enum InlineImageLimits {
+    static let maxImages = 16
+    static let maxImageBytes = 20_000_000
+    static let maxTotalBytes = 32_000_000
+  }
 
   struct FilePayload: Decodable, Hashable, Sendable {
     var data: String?
@@ -423,41 +495,67 @@ nonisolated extension OpenCodeClient {
     }
 
     static func attachedImages(_ files: [FilePayload], messageID: String) -> [OpenCodeImageAttachment] {
-      files.enumerated().compactMap { index, file in
+      let maxImages = OpenCodeClient.InlineImageLimits.maxImages
+      let maxImageBytes = OpenCodeClient.InlineImageLimits.maxImageBytes
+      let maxTotalBytes = OpenCodeClient.InlineImageLimits.maxTotalBytes
+      var inlineCount = 0
+      var totalBytes = 0
+      var images: [OpenCodeImageAttachment] = []
+      for (index, file) in files.enumerated() {
         let cleanName = (file.name ?? "").split(separator: "/").last.map(String.init).flatMap { $0.isEmpty ? nil : $0 }
         if let placeholder = file.unavailablePlaceholder, placeholder.mime.lowercased().hasPrefix("image/") {
           let placeholderName = (placeholder.name ?? "").split(separator: "/").last.map(String.init).flatMap { $0.isEmpty ? nil : $0 } ?? cleanName
-          return OpenCodeImageAttachment(
-            id: "\(messageID)-img-\(index)",
-            data: Data(),
-            name: placeholderName,
-            mime: placeholder.mime,
-            isUnavailable: true
+          images.append(
+            OpenCodeImageAttachment(
+              id: "\(messageID)-img-\(index)",
+              data: Data(),
+              name: placeholderName,
+              mime: placeholder.mime,
+              isUnavailable: true
+            )
           )
+          continue
         }
-        guard let mime = file.mime, mime.lowercased().hasPrefix("image/") else { return nil }
+        guard let mime = file.mime, mime.lowercased().hasPrefix("image/") else { continue }
         if let hash = file.mediaHash {
-          return OpenCodeImageAttachment(
+          images.append(
+            OpenCodeImageAttachment(
+              id: "\(messageID)-img-\(index)",
+              data: Data(),
+              mediaHash: hash,
+              name: cleanName,
+              mime: mime,
+              byteCount: file.bytes,
+              pixelWidth: file.width,
+              pixelHeight: file.height
+            )
+          )
+          continue
+        }
+        guard inlineCount < maxImages,
+              let encoded = file.data
+        else { continue }
+        let remaining = maxTotalBytes - totalBytes
+        let limit = min(maxImageBytes, remaining)
+        guard encoded.utf8.count <= (limit * 4 / 3) + 4,
+              let data = Data(base64Encoded: encoded),
+              data.count <= maxImageBytes,
+              data.count <= remaining
+        else { continue }
+        inlineCount += 1
+        totalBytes += data.count
+        images.append(
+          OpenCodeImageAttachment(
             id: "\(messageID)-img-\(index)",
-            data: Data(),
-            mediaHash: hash,
+            data: data,
             name: cleanName,
-            mime: mime,
             byteCount: file.bytes,
             pixelWidth: file.width,
             pixelHeight: file.height
           )
-        }
-        guard let encoded = file.data, let data = Data(base64Encoded: encoded) else { return nil }
-        return OpenCodeImageAttachment(
-          id: "\(messageID)-img-\(index)",
-          data: data,
-          name: cleanName,
-          byteCount: file.bytes,
-          pixelWidth: file.width,
-          pixelHeight: file.height
         )
       }
+      return images
     }
 
     /// Desktop's `attached()`: inline files that aren't images or
@@ -496,6 +594,7 @@ nonisolated extension OpenCodeClient {
     var type: String?
     var message: String?
     var status: Int?
+    var retryAfterMs: Int?
   }
 
   /// `Assistant.retry`: the server retries the failed step at `at` (ms).

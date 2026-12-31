@@ -118,7 +118,13 @@ nonisolated enum SessionLink {
   /// A user message's plain text with its session IDs marked (desktop's
   /// `sessionReferenceText`), or nil when it mentions none.
   static func marked(plain text: String) -> AttributedString? {
-    let found = mentions(in: text)
+    marked(plain: text, mentions: mentions(in: text))
+  }
+
+  /// Marks already-matched mentions (indexed into `text`) without re-running
+  /// the pattern, so a chunk split from a longer line keeps the full line's
+  /// boundary checks.
+  static func marked(plain text: String, mentions found: [Mention]) -> AttributedString? {
     guard !found.isEmpty else { return nil }
     var attributed = AttributedString(text)
     for mention in found {
@@ -153,10 +159,13 @@ nonisolated enum SessionLinkTarget: Equatable, Sendable {
     self = .session(title: session.title, parentID: session.parentID)
   }
 
-  /// The chip's label: the title, or the short ID.
+  /// The chip's label: the title (flattened to one line), or the short ID.
   func label(for id: String) -> String {
     guard case let .session(title, _) = self else { return SessionLink.shortID(id) }
-    let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = title
+      .split(whereSeparator: \.isNewline)
+      .joined(separator: " ")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty { return "New Session" }
     return trimmed.count > Self.maximumTitle ? String(trimmed.prefix(Self.maximumTitle - 1)) + "…" : trimmed
   }
@@ -177,20 +186,15 @@ struct SessionLinkText: Equatable {
   var ids: [String]
 
   func offset(_ original: Int) -> Int {
-    InlineLinkText(text: text, edits: edits, slots: []).offset(original)
+    InlineLinkText.offset(original, edits: edits)
   }
 
   func arrivals(_ arrivals: [TranscriptTextReveal.Arrival]) -> [TranscriptTextReveal.Arrival] {
-    guard !edits.isEmpty else { return arrivals }
-    return arrivals.map { arrival in
-      var mapped = arrival
-      mapped.offset = offset(arrival.offset)
-      return mapped
-    }
+    InlineLinkText.arrivals(arrivals, edits: edits)
   }
 
   func knownLength(_ length: Int?) -> Int? {
-    edits.isEmpty ? length : nil
+    InlineLinkText.knownLength(length, edits: edits)
   }
 
   /// Nil when `text` links no session. Each link becomes a chip
@@ -321,6 +325,15 @@ struct PresentedMarkdownText {
   var knownLength: Int?
   var links: InlineLinkPresentation?
   var sessionIDs: [String]
+
+  static func decorateLinks(
+    _ text: AttributedString,
+    style: InlineLinkStyle,
+    isGrowing: Bool
+  ) -> InlineLinkText? {
+    guard style != .today, !InlineMath.contains(text) else { return nil }
+    return InlineLinkText.decorate(text, style: style, isGrowing: isGrowing)
+  }
 
   static func make(
     _ styled: AttributedString,

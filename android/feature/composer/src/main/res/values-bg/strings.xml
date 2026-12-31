@@ -41,7 +41,6 @@
     <string name="composer_pasted_text_wrap_description">Пренасяне на редовете</string>
 
     <!-- Permission request -->
-    <string name="composer_request_scope_title">Няма да пита отново за</string>
     <string name="composer_request_always_allow">Разрешавайте винаги</string>
 
     <!-- Queued messages -->
@@ -80,7 +79,6 @@
     <string name="composer_request_summary_hide_action">Скриване на подробностите</string>
     <string name="composer_request_summary_show_command_action">Показване на цялата команда</string>
     <string name="composer_request_summary_show_details_action">Показване на всички подробности</string>
-    <string name="composer_request_show_scope_action">Показване за какво няма да пита отново</string>
     <string name="composer_request_allow_once">Разрешете веднъж</string>
     <string name="composer_request_sending_description">Изпращане</string>
 
@@ -169,6 +167,7 @@
     <string name="composer_autocomplete_skill_description">Умение, %1$s</string>
     <string name="composer_autocomplete_subagent_description">Субагент, %1$s</string>
     <string name="composer_autocomplete_file_description">Файл, %1$s, %2$s</string>
+    <string name="composer_autocomplete_folder_description">Папка, %1$s</string>
     <string name="composer_autocomplete_session_description">Сесия, %1$s, %2$s</string>
     <string name="composer_autocomplete_command_description">Команда, %1$s</string>
     <string name="composer_autocomplete_command_with_label_description">Команда, %1$s, %2$s</string>
@@ -184,7 +183,7 @@
     <string name="composer_dictation_microphone_denied">Достъпът до микрофона е изключен за OpenCode. Активирайте го в настройките.</string>
     <string name="composer_dictation_locale_unsupported">Диктуването все още не е налично за вашия език.</string>
     <string name="composer_dictation_audio_unavailable">Неуспешно стартиране на аудиосесия за диктуване.</string>
-    <string name="composer_dictation_recognizer_failed">Неуспешно разпознаване на диктувания текст (грешка %1$d)</string>
+    <string name="composer_dictation_recognizer_failed">Неуспешно разпознаване на диктувания текст</string>
 
     <!-- File attachments -->
     <string name="composer_file_uploading_description">Качване, %1$s</string>

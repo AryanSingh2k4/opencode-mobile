@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import UniformTypeIdentifiers
 
 /// A file the agent named in its reply, a tool row, or a sent attachment:
@@ -104,33 +105,63 @@ nonisolated struct AgentFileReference: Equatable, Hashable, Codable, Identifiabl
     var isMedia: Bool { self == .image || isTimeBased }
   }
 
+  private var fileExtension: String { AttachmentFileType.fileExtension(name) }
+
+  /// A video AVFoundation can't open whatever it holds: a file card, never a player.
+  var isNonPlayableVideoContainer: Bool {
+    guard kind == .video else { return false }
+    if let mime = movieBlob?.mime.split(separator: ";").first, Self.nonPlayableVideoTypes.contains(String(mime)) { return true }
+    return Self.nonPlayableVideoExtensions.contains(fileExtension)
+  }
+
+  /// A video whose header `MP4HeaderParser` reads.
+  var isISOBaseMediaVideo: Bool {
+    kind == .video && ["mp4", "m4v", "mov", "qt", "3gp", "3g2"].contains(fileExtension)
+  }
+
+  /// A drawing ImageIO can't turn into pixels: a file card, never an inline image.
+  var isVectorImage: Bool { kind == .image && ["svg", "svgz"].contains(fileExtension) }
+
   // MARK: - Recognizing references
 
   /// A Markdown link's destination when it names a local file: a relative or
   /// absolute path, `~/…`, or a `file://` URL on this host. Web and other
   /// schemes, fragments, and queries are not files.
   static func fromLink(_ destination: String) -> AgentFileReference? {
-    var value = destination.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "/")
+    let trimmed = destination.trimmingCharacters(in: .whitespacesAndNewlines)
+    var value = trimmed.replacingOccurrences(of: "\\", with: "/")
     guard !value.isEmpty, !value.hasPrefix("#"), !value.hasPrefix("?"), !value.hasPrefix("//") else { return nil }
+    var fragmentLine: Int?
     if value.lowercased().hasPrefix("file:") {
       guard let url = URL(string: value), url.host == nil || url.host == "" || url.host == "localhost" else { return nil }
+      if let fragment = url.fragment {
+        fragmentLine = Self.trailingGitHubLine("#" + fragment)?.line
+      }
       value = url.path
       // `file:///C:/Users/kit/a.pdf` names a Windows path.
       if value.range(of: #"^/[A-Za-z]:/"#, options: .regularExpression) != nil { value.removeFirst() }
+    } else if MachinePath(trimmed) != nil {
+      // `lnx:/home/kit/a.mp4` names a file on a machine paired with the server.
+      value = trimmed.removingPercentEncoding ?? trimmed
+    } else if MachinePath(value) != nil {
+      // Only as written: `wrk_x:\a.txt` is no machine path, even with slashes.
+      return nil
     } else if !Self.isWindowsAbsolute(value),
-              value.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*:(?!\d+(?::\d+)?$)"#, options: .regularExpression) != nil {
+              value.range(of: #"^[A-Za-z]:%5[Cc]"#, options: .regularExpression) == nil,
+              value.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*:(?!\d+(?::\d+)?(?:-\d+(?::\d+)?)?$)"#, options: .regularExpression) != nil {
       // A scheme, but not `SessionView.swift:42` (a dot is legal in schemes)
-      // or a Windows drive (`C:/Users/kit/a.pdf`).
+      // or a Windows drive (`C:/Users/kit/a.pdf` or percent-encoded `C:%5C…`).
       return nil
     } else {
-      // Keep a GitHub-style `#L42` for `withLocation`; drop other fragments.
-      let lineAnchor = value.firstMatch(of: /#L\d+(?:-L?\d+)?$/).map { String(value[$0.range]) } ?? ""
+      fragmentLine = Self.trailingGitHubLine(value)?.line
       value = String(value.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
       value = String(value.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
-      value = (value.removingPercentEncoding ?? value) + lineAnchor
+      value = (value.removingPercentEncoding ?? value).replacingOccurrences(of: "\\", with: "/")
     }
     guard !value.isEmpty, value.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else { return nil }
-    return withLocation(value)
+    guard var reference = withLocation(value) else { return nil }
+    if reference.line == nil { reference.line = fragmentLine }
+    return reference
   }
 
   /// Inline code that reads as a file path. Stricter than desktop's rule
@@ -157,19 +188,43 @@ nonisolated struct AgentFileReference: Equatable, Hashable, Codable, Identifiabl
       && (Self.knownFileNames.contains(name.lowercased()) || Self.viewableExtensions.contains(AttachmentFileType.fileExtension(name)))
   }
 
-  /// Splits a trailing `:line` or `:line:col` (also `#L42`) off a path.
+  private static func trailingGitHubLine(_ text: String) -> (prefix: Substring, line: Int)? {
+    guard let match = text.firstMatch(of: /#[Ll](\d+)(?:[Cc]\d+)?(?:-[Ll]?\d+(?:[Cc]\d+)?)?$/),
+          let line = Int(match.1) else { return nil }
+    return (text[..<match.range.lowerBound], line)
+  }
+
+  /// Splits a trailing `:line`, `:line:col`, `:line-end`, or `#L42` / `#L42C4` off a path.
   static func withLocation(_ raw: String) -> AgentFileReference? {
     var path = raw
     var line: Int?
-    if let match = path.firstMatch(of: /:(\d+)(?::\d+)?$/) {
+    if let match = path.firstMatch(of: /:(\d+)(?::\d+)?(?:-\d+(?::\d+)?)?$/) {
       line = Int(match.1)
       path = String(path[..<match.range.lowerBound])
-    } else if let match = path.firstMatch(of: /#L(\d+)(?:-L?\d+)?$/) {
-      line = Int(match.1)
-      path = String(path[..<match.range.lowerBound])
+    } else if let anchor = trailingGitHubLine(path) {
+      line = anchor.line
+      path = String(anchor.prefix)
     }
     guard !path.isEmpty, path != "/", path != "~", path != "." , path != ".." else { return nil }
     return AgentFileReference(path: path, line: line)
+  }
+
+  /// True for relative paths and bare names (not absolute, `~/…`, `../…`, machine/workspace paths, or `movieBlob`)
+  /// that may live inside a subfolder or worktree when a direct root read 404s.
+  var isRelativeForFallback: Bool {
+    guard movieBlob == nil, MachinePath(path) == nil else { return false }
+    let slashed = path.replacingOccurrences(of: "\\", with: "/")
+    return !slashed.isEmpty
+      && !slashed.hasPrefix("/")
+      && !slashed.hasPrefix("~")
+      && !slashed.hasPrefix("../")
+      && slashed != ".."
+      && !Self.isWindowsAbsolute(slashed)
+      && MachinePath(slashed) == nil
+  }
+
+  var isTildePath: Bool {
+    path == "~" || path.hasPrefix("~/") || path.hasPrefix("~\\")
   }
 
   /// `Config.lock` or `Logger.log` read as member access, not files, when
@@ -188,17 +243,46 @@ nonisolated struct AgentFileReference: Equatable, Hashable, Codable, Identifiabl
     var location: String
     var relativePath: String
     var absolutePath: String
+    /// A file on a paired machine, read through the machine file route
+    /// rather than a location; `absolutePath` is its `<machine>:<path>`.
+    var machine: MachinePath? = nil
   }
 
-  func target(in directory: String?) -> Target? {
+  private struct TargetKey: Hashable {
+    var path: String
+    var directory: String?
+    var home: String?
+  }
+
+  static let maxRememberedTargets = 4_096
+  private static let targets = Mutex(RecencyMap<TargetKey, Target?>())
+
+  /// Worked out once per path and folder: rows ask while they draw, and the
+  /// answer (several regular expressions) depends on nothing else.
+  func target(in directory: String?, home: String? = nil) -> Target? {
     guard movieBlob == nil else { return nil }
-    if Self.isWindowsAbsolute(path) || directory.map(Self.isWindowsAbsolute) == true {
-      return windowsTarget(in: directory)
+    let key = TargetKey(path: path, directory: directory, home: home)
+    if let known = Self.targets.withLock({ $0.value(forKey: key) }) { return known }
+    let target = resolvedTarget(in: directory, home: home)
+    Self.targets.withLock { targets in
+      targets.set(target, forKey: key)
+      while targets.count > Self.maxRememberedTargets { targets.removeOldest() }
+    }
+    return target
+  }
+
+  private func resolvedTarget(in directory: String?, home: String?) -> Target? {
+    // A document opened from a machine resolves its relative links on that machine.
+    if let file = MachinePath(path) ?? directory.flatMap({ MachinePath($0) })?.resolving(path) {
+      return Self.machineTarget(file)
+    }
+    if Self.isWindowsAbsolute(path) || directory.map(Self.isWindowsAbsolute) == true || home.map(Self.isWindowsAbsolute) == true {
+      return windowsTarget(in: directory, home: home)
     }
     var path = self.path
     if path.hasPrefix("~/") || path == "~" {
-      guard let home = Self.home(from: directory) else { return nil }
-      path = home + path.dropFirst()
+      guard let resolvedHome = Self.home(from: directory) ?? home.flatMap({ Self.normalized($0) ?? Self.home(from: $0) }) else { return nil }
+      path = resolvedHome + path.dropFirst()
     }
     if !path.hasPrefix("/") {
       guard let directory, directory.hasPrefix("/") else { return nil }
@@ -215,8 +299,45 @@ nonisolated struct AgentFileReference: Equatable, Hashable, Codable, Identifiabl
     return Target(location: parent, relativePath: String(last), absolutePath: absolute)
   }
 
-  /// `/Users/kit`, `/home/kit`, or (on Windows) `C:/Users/kit` from a
-  /// session directory; the server's info doesn't report a home folder.
+  /// A shared temp folder that holds `absolute`, so reading files across many
+  /// scratch subfolders starts at most one server location instead of one per
+  /// subfolder.
+  static func sharedTempRoot(for absolute: String) -> String? {
+    if isWindowsAbsolute(absolute) {
+      let parts = absolute.split(separator: "/", omittingEmptySubsequences: true)
+      if parts.count >= 6, parts[1].lowercased() == "users", parts[3].lowercased() == "appdata",
+         parts[4].lowercased() == "local", parts[5].lowercased() == "temp" {
+        let base = parts.prefix(6).joined(separator: "/")
+        if parts.count >= 8, parts[6].lowercased() == "opencode" {
+          return base + "/" + parts[6]
+        }
+        return parts.count >= 7 ? base : nil
+      }
+      return nil
+    }
+    let parts = absolute.split(separator: "/", omittingEmptySubsequences: true)
+    // macOS per-user temp: /private/var/folders/<a>/<b>/T/opencode/... (or /var/folders/...)
+    let offset = parts.first == "private" ? 1 : 0
+    if parts.count >= offset + 7, parts[offset] == "var", parts[offset + 1] == "folders",
+       parts[offset + 4] == "T", parts[offset + 5] == "opencode" {
+      return "/" + parts.prefix(offset + 6).joined(separator: "/")
+    }
+    for root in ["/private/tmp", "/tmp", "/var/tmp"] where absolute.hasPrefix(root + "/") {
+      return root
+    }
+    return nil
+  }
+
+  /// No location: the machine file route reads any path on that machine.
+  private static func machineTarget(_ file: MachinePath) -> Target? {
+    var file = file
+    if let clean = file.path.hasPrefix("/") ? normalized(file.path) : normalizedWindows(file.path) { file.path = clean }
+    guard file.parent != nil else { return nil }
+    return Target(location: "", relativePath: "", absolutePath: file.query, machine: file)
+  }
+
+  /// `/Users/kit`, `/home/kit`, `/root`, or (on Windows) `C:/Users/kit` from a
+  /// server directory; the server's `/api/info` doesn't report a home folder.
   static func home(from directory: String?) -> String? {
     guard let directory else { return nil }
     if let windows = normalizedWindows(directory) {
@@ -226,8 +347,18 @@ nonisolated struct AgentFileReference: Equatable, Hashable, Codable, Identifiabl
       return "\(parts[0])/\(parts[1])/\(parts[2])"
     }
     let parts = directory.split(separator: "/", omittingEmptySubsequences: true)
+    if parts.first == "root" { return "/root" }
+    if parts.count >= 2, parts[0] == "var", parts[1] == "root" { return "/var/root" }
     guard parts.count >= 2, ["Users", "home"].contains(parts[0]) else { return nil }
     return "/\(parts[0])/\(parts[1])"
+  }
+
+  /// Infers the server's home directory from the first directory that lies under one.
+  static func inferredHome(from directories: [String?]) -> String? {
+    for candidate in directories {
+      if let found = home(from: candidate) { return found }
+    }
+    return nil
   }
 
   // MARK: Windows servers
@@ -255,12 +386,12 @@ nonisolated struct AgentFileReference: Equatable, Hashable, Codable, Identifiabl
   /// regard to case or separator. A file inside the session reads from the
   /// session's location exactly as the server spelled it, so it never starts
   /// another location for the same folder.
-  private func windowsTarget(in directory: String?) -> Target? {
+  private func windowsTarget(in directory: String?, home: String? = nil) -> Target? {
     var path = self.path.replacingOccurrences(of: "\\", with: "/")
     let base = directory.flatMap(Self.normalizedWindows)
     if path.hasPrefix("~/") || path == "~" {
-      guard let home = Self.home(from: directory) else { return nil }
-      path = home + path.dropFirst()
+      guard let resolvedHome = Self.home(from: directory) ?? home.flatMap({ Self.normalizedWindows($0) ?? Self.home(from: $0) }) else { return nil }
+      path = resolvedHome + path.dropFirst()
     } else if path.hasPrefix("/"), let base {
       // `\tmp\a.log` is on the session's drive.
       path = String(base.prefix(2)) + path
@@ -340,6 +471,12 @@ nonisolated struct AgentFileReference: Equatable, Hashable, Codable, Identifiabl
     "avi", "m4v", "mkv", "mov", "mp4", "ogv", "webm",
   ]
 
+  static let nonPlayableVideoExtensions: Set<String> = ["avi", "mkv", "ogv", "webm"]
+
+  private static let nonPlayableVideoTypes: Set<String> = [
+    "video/avi", "video/matroska", "video/ogg", "video/webm", "video/x-matroska", "video/x-msvideo",
+  ]
+
   static let audioExtensions: Set<String> = [
     "aac", "aif", "aiff", "caf", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav", "weba",
   ]
@@ -370,5 +507,38 @@ nonisolated extension OpenCodeTranscriptFile {
     var reference = AgentFileReference(path: OpenCodeMediaReference.uri(forHash: hash))
     reference.movieBlob = .init(hash: hash, name: AttachmentFileType.sanitizedName(name), mime: mime.lowercased(), byteCount: byteCount)
     return reference
+  }
+}
+
+nonisolated extension AgentFileReference.Target {
+  /// Re-anchors an outside-project read to an already-running or shared server
+  /// location: the session's folder first, then the server's default directory
+  /// (covers `~/Downloads`, `~/Desktop`, and sibling repos with no new server
+  /// location), then a shared temp root (at most one location across scratch
+  /// subfolders), and finally the file's own parent folder.
+  func anchored(in sessionDirectory: String?, defaultDirectory: String?) -> Self {
+    guard machine == nil else { return self }
+    if AgentImagePlan.isInside(self, directory: sessionDirectory) { return self }
+    if let defaultDirectory, let relative = relativePath(inside: defaultDirectory) {
+      return Self(location: defaultDirectory, relativePath: relative, absolutePath: absolutePath)
+    }
+    if let tempRoot = AgentFileReference.sharedTempRoot(for: absolutePath),
+       let relative = relativePath(inside: tempRoot) {
+      return Self(location: tempRoot, relativePath: relative, absolutePath: absolutePath)
+    }
+    return self
+  }
+
+  private func relativePath(inside root: String) -> String? {
+    if AgentFileReference.isWindowsAbsolute(absolutePath) {
+      guard let clean = AgentFileReference.normalizedWindows(root) else { return nil }
+      let prefix = clean.hasSuffix("/") ? clean : clean + "/"
+      guard absolutePath.lowercased().hasPrefix(prefix.lowercased()), absolutePath.count > prefix.count else { return nil }
+      return String(absolutePath.dropFirst(prefix.count))
+    }
+    guard let clean = AgentFileReference.normalized(root) else { return nil }
+    let prefix = clean == "/" ? "/" : clean + "/"
+    guard absolutePath.hasPrefix(prefix), absolutePath.count > prefix.count else { return nil }
+    return String(absolutePath.dropFirst(prefix.count))
   }
 }

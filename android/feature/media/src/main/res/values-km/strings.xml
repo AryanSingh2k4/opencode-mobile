@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">បង្ហាញការមើលជាមុន</string>
     <string name="media_file_show_source_description">បង្ហាញប្រភព</string>
+    <string name="media_file_markdown_too_large">កំពុងបង្ហាញប្រភព — ឯកសារនេះធំ ឬស្មុគស្មាញពេកសម្រាប់មើលជាមុន</string>
     <string name="media_file_unwrap_lines_description">កុំបំបែកបន្ទាត់ស្វ័យប្រវត្តិ</string>
     <string name="media_file_wrap_lines_description">បំបែកបន្ទាត់ស្វ័យប្រវត្តិ</string>
     <string name="media_file_start_pip_description">ចាប់ផ្តើមរូបភាពក្នុងរូបភាព</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">កំពុងទាញយកដើម្បីចែករំលែក</string>
     <string name="media_file_confirm_large_message">ឯកសារនេះមានទំហំ %1$s។ ទាញយកដើម្បីមើលលើឧបករណ៍នេះ?</string>
     <string name="media_file_download">ទាញយក</string>
+    <string name="media_file_save_to_downloads">រក្សាទុកក្នុងការទាញយក</string>
+    <string name="media_file_saved_to_downloads">បានរក្សាទុកក្នុងការទាញយក</string>
+    <string name="media_file_save_failed">មិនអាចរក្សាទុកឯកសារក្នុងការទាញយកបានទេ។</string>
     <string name="media_file_open_in_another_app">បើកក្នុងកម្មវិធីផ្សេង</string>
     <string name="media_file_no_app_message">គ្មានកម្មវិធីលើឧបករណ៍នេះអាចបើកឯកសារនេះបានទេ។ ចែករំលែកវាដើម្បីរក្សាទុក ឬផ្ញើទៅកន្លែងផ្សេង។</string>
     <string name="media_file_pdf_page_description">ទំព័រ %1$d ក្នុងចំណោម %2$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">ម៉ាស៊ីនមេបានផ្ញើការឆ្លើយតបដែលមិនបានរំពឹងទុក។</string>
     <string name="media_file_error_over_limit">ឯកសារនេះលើសដែនកំណត់ទំហំទាញយក។</string>
     <string name="media_file_error_size_unknown">ម៉ាស៊ីនមេមិនបានប្រាប់ទំហំឯកសារភ្ជាប់ទេ។</string>
+    <string name="media_file_error_cancelled">ការទាញយកត្រូវបានបោះបង់។</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">ការទាញយក</string>
     <string name="media_file_downloading">កំពុងទាញយក…</string>
     <string name="media_file_downloading_size">កំពុងទាញយក %1$s</string>
     <string name="media_file_downloading_progress">កំពុងទាញយក %1$s ក្នុងចំណោម %2$s</string>
@@ -102,6 +108,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">បើក %1$s</string>
+    <string name="media_inline_audio_error">មិនអាចចាក់សំឡេងបាន</string>
+    <string name="media_inline_audio_format">សំឡេង</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">ត្រឡប់ទៅសម័យ</string>

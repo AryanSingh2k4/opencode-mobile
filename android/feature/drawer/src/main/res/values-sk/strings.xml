@@ -24,6 +24,12 @@
     <string name="drawer_new_session">Nová relácia</string>
     <string name="drawer_start_voice_call_description">Začať hlasový hovor</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Relácie</string>
+    <string name="drawer_shortcut_search">Hľadať relácie</string>
+    <string name="drawer_shortcut_previous">Predchádzajúca relácia</string>
+    <string name="drawer_shortcut_next">Ďalšia relácia</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Archivované</string>
     <string name="drawer_archived_search_placeholder">Hľadať v archivovaných</string>
@@ -40,7 +46,6 @@
     <string name="drawer_mark_as_unread">Označiť ako neprečítané</string>
     <string name="drawer_mute">Stlmiť</string>
     <string name="drawer_unmute">Zrušiť stlmenie</string>
-    <string name="drawer_hide">Skryť</string>
     <string name="drawer_unhide">Zrušiť skrytie</string>
     <string name="drawer_move_up">Posunúť nahor</string>
     <string name="drawer_move_down">Posunúť nadol</string>
@@ -152,6 +157,7 @@
         <item quantity="many">Nepodarilo sa odstrániť %1$d relácie</item>
         <item quantity="other">Nepodarilo sa odstrániť %1$d relácií</item>
     </plurals>
+    <string name="drawer_rename_session_error">Nepodarilo sa premenovať „%1$s“</string>
     <string name="drawer_archive_error">Nepodarilo sa archivovať „%1$s“</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">Nepodarilo sa archivovať %1$d reláciu</item>

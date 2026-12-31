@@ -5,10 +5,22 @@ import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class ShareModel {
+  nonisolated deinit {}  // swiftlang/swift#88036; see ConnectionMonitor
+
   struct SharedImage: Identifiable {
     let id: UUID
     let jpeg: Data
     let preview: UIImage
+  }
+
+  struct PreparedSend {
+    let targets: ShareTargets
+    let destination: Destination
+    let server: OpenCodeServer
+    let request: ShareSendRequest
+    let text: String
+    let imageCount: Int
+    let fileCount: Int
   }
 
   enum Phase: Equatable {
@@ -25,10 +37,14 @@ final class ShareModel {
 
   typealias Destination = ShareComposition.Destination
 
-  let targets: ShareTargets?
-  private let credentials: ShareCredentials?
-  private let store: ShareHandoffStore?
+  private(set) var targets: ShareTargets?
+  let dictation: ShareDictationController
+  private var credentials: ShareCredentials?
+  private var store: ShareHandoffStore?
   private let sender: (OpenCodeServer) -> ShareSender
+  private(set) var hasLoadedTargets: Bool
+  private(set) var isSaving = false
+  @ObservationIgnored var onDictationSendReady: (() -> Void)?
   var images: [SharedImage] = []
   var files: [ComposerStagedFile] = []
   /// Shared text and links, in the order they were shared.
@@ -40,6 +56,18 @@ final class ShareModel {
   var skippedImageCount = 0
   var skippedFileCount = 0
   var saveError: String?
+  /// The app the sheet is over is in front: the dictation bar's scope and
+  /// hold circle draw only while it is, and dictation never sends from behind it.
+  var isHostActive = true {
+    didSet {
+      dictation.isHostActive = isHostActive
+      // Never sent from behind the host app: the words wait in the draft.
+      if !isHostActive { sendsAfterLoading = false }
+    }
+  }
+  /// Dictation finished to send while the shared items were still loading:
+  /// it goes once they have, and the sheet waits as if sending.
+  private(set) var sendsAfterLoading = false
   /// One ID per message and destination: Try Again sends it again under the
   /// same ones; choosing another session makes new ones.
   private var messageID = ShareSendRequest.newMessageID()
@@ -53,14 +81,44 @@ final class ShareModel {
     credentials: ShareCredentials?,
     store: ShareHandoffStore?,
     conversation: String? = nil,
+    hasLoadedTargets: Bool = true,
+    isDictationEnabled: Bool = ShareDictationSettings.isEnabled(),
+    dictationClient: ShareDictationClient = .noop,
     sender: @escaping (OpenCodeServer) -> ShareSender = { ShareSender(server: $0) }
+  ) {
+    let dictation = ShareDictationController(
+      isEnabled: isDictationEnabled,
+      client: dictationClient
+    )
+    self.dictation = dictation
+    self.sender = sender
+    self.hasLoadedTargets = hasLoadedTargets
+    if hasLoadedTargets {
+      self.targets = targets
+      // Credentials for another server than the sessions offered never send.
+      self.credentials = credentials.flatMap { $0.serverID == targets?.serverID ? $0 : nil }
+      self.store = store
+      destination = targets.flatMap { ShareComposition.initialDestination($0, conversation: conversation) }
+    }
+    dictation.bind(
+      readDraft: { [weak self] in self?.message ?? "" },
+      writeDraft: { [weak self] text in self?.message = text },
+      onSendReady: { [weak self] in self?.dictationSendReady() }
+    )
+  }
+
+  func configure(
+    targets: ShareTargets?,
+    credentials: ShareCredentials?,
+    store: ShareHandoffStore?,
+    conversation: String? = nil
   ) {
     self.targets = targets
     // Credentials for another server than the sessions offered never send.
     self.credentials = credentials.flatMap { $0.serverID == targets?.serverID ? $0 : nil }
     self.store = store
-    self.sender = sender
     destination = targets.flatMap { ShareComposition.initialDestination($0, conversation: conversation) }
+    hasLoadedTargets = true
   }
 
   var serverName: String { targets?.serverName ?? "your server" }
@@ -69,22 +127,45 @@ final class ShareModel {
     !images.isEmpty || !files.isEmpty || !composedText.isEmpty
   }
 
-  var isBusy: Bool {
+  /// True once an HTTP send or app handoff has actually begun (toolbar Cancel locks here,
+  /// whereas `dictation.isFinishingToSend` still allows cancelling before any send starts).
+  var isSendingOrSaving: Bool {
+    if isSaving { return true }
     switch phase {
-    case .sending, .sent, .continuing: true
-    default: false
+    case .sending, .sent, .continuing: return true
+    default: return false
     }
+  }
+
+  var isBusy: Bool {
+    isSendingOrSaving || dictation.isFinishingToSend || sendsAfterLoading
   }
 
   /// Saved for the app: only Done (or Cancel) is left.
   private var isSaved: Bool { phase == .continueManually }
 
+  var canDictate: Bool {
+    dictation.isEnabled && !isBusy && !isSaved && !dictation.isActive
+  }
+
+  /// The mic stays in the composer from a press until its recording ends:
+  /// it owns the finger while held, under the dictation bar.
+  var showsMic: Bool {
+    canDictate || dictation.hold != nil
+  }
+
+  /// Send in the dictation bar finalizes speech first, then sends once
+  /// `canSend` holds (shared items or spoken words, loaded).
+  var canSendWhileDictating: Bool {
+    destination != nil && !isBusy && !isSaved
+  }
+
   var canSend: Bool {
-    !isLoading && hasContent && destination != nil && !isBusy && !isSaved
+    canSendWhileDictating && !isLoading && hasContent && !dictation.isActive
   }
 
   var canContinue: Bool {
-    !isLoading && destination != nil && store != nil && !isBusy && !isSaved
+    canSendWhileDictating && !isLoading && store != nil && !dictation.isActive
   }
 
   var composedText: String {
@@ -95,9 +176,37 @@ final class ShareModel {
   var sessions: [ShareTargets.Session] { targets?.sessions ?? [] }
   var projects: [ShareTargets.Project] { targets?.newSessionProjects ?? [] }
 
+  func setManualMessage(_ text: String) {
+    message = text
+    dictation.clearError()
+  }
+
+  /// A dictated message's words have landed: send it, once the shared items have loaded.
+  private func dictationSendReady() {
+    guard canSendWhileDictating, isHostActive else { return }
+    if isLoading {
+      sendsAfterLoading = true
+    } else {
+      onDictationSendReady?()
+    }
+  }
+
+  /// The finger landed on the mic: recording starts held (`ShareDictationController`).
+  func beginDictationPress() {
+    guard canDictate else { return }
+    if case .failed = phase { phase = .composing }
+    dictation.pressBegan()
+  }
+
+  func sendFromDictation() {
+    guard canSendWhileDictating else { return }
+    dictation.send()
+  }
+
   func choose(_ destination: Destination) {
     guard !isBusy, destination != self.destination else { return }
     self.destination = destination
+    dictation.clearError()
     // What a failed try may have left on the server belongs to the old
     // destination; this one gets its own IDs.
     messageID = ShareSendRequest.newMessageID()
@@ -107,7 +216,13 @@ final class ShareModel {
   }
 
   func load(_ providers: [NSItemProvider]) async {
-    defer { isLoading = false }
+    defer {
+      isLoading = false
+      if sendsAfterLoading {
+        sendsAfterLoading = false
+        if !Task.isCancelled { onDictationSendReady?() }
+      }
+    }
     for provider in providers {
       switch await SharedItemLoader.load(
         provider,
@@ -131,23 +246,25 @@ final class ShareModel {
   }
 
   private func appendText(_ text: String) {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    // Safari shares a page as both its link and the same text.
-    guard !trimmed.isEmpty, !sharedText.contains(trimmed) else { return }
-    sharedText.append(trimmed)
+    // Safari shares a page as both its link and plain text, sometimes
+    // differing only by tracking parameters such as `utm_campaign=safari_share_1`.
+    ShareComposition.appendSharedText(text, to: &sharedText)
   }
 
   /// Removes this extension's temporary copies; a handoff has its own.
   func discardFiles() {
+    sendsAfterLoading = false
+    dictation.teardown()
     for file in files { ComposerFileStaging.discard(file.url) }
   }
 
   // MARK: Send
 
-  /// Sends from the sheet; on success, returns the session it went to.
-  func send() async -> (serverKey: String, sessionID: String, title: String)? {
+  /// Validates and commits `.sending` synchronously on `@MainActor` so direct
+  /// Send from dictation transitions straight into `.sending` in the same frame.
+  func beginSend() -> PreparedSend? {
     guard canSend, let targets, let destination else { return nil }
-    phase = .sending
+    dictation.clearError()
     let text = composedText
     guard let credentials,
           let request = ShareComposition.request(
@@ -159,15 +276,33 @@ final class ShareModel {
       phase = .failed(ShareComposition.problem(nil, serverName: serverName))
       return nil
     }
+    phase = .sending
+    return PreparedSend(
+      targets: targets,
+      destination: destination,
+      server: credentials.server,
+      request: request,
+      text: text,
+      imageCount: images.count,
+      fileCount: files.count
+    )
+  }
+
+  /// Executes a `PreparedSend`; on success, returns the session it went to.
+  func performSend(_ prepared: PreparedSend) async -> (serverKey: String, sessionID: String, title: String)? {
     let started = ContinuousClock.now
     do throws(ShareSendFailure) {
-      let sessionID = try await sender(credentials.server).send(request)
+      let sessionID = try await sender(prepared.server).send(prepared.request)
       // A fast send still shows the spinner for a beat before the checkmark.
       let remaining = ShareComposition.SendMotion.remainingSending(after: ContinuousClock.now - started)
       if remaining > .zero { try? await Task.sleep(for: remaining) }
       phase = .sent
-      let title = if case .session = destination { destination.title } else { "New Session · \(destination.projectName)" }
-      return (ShareConversation.serverKey(for: targets.serverID), sessionID, title)
+      let title = if case .session = prepared.destination {
+        prepared.destination.title
+      } else {
+        "New Session · \(prepared.destination.projectName)"
+      }
+      return (ShareConversation.serverKey(for: prepared.targets.serverID), sessionID, title)
     } catch {
       // Anything but a size refusal sent something: Send Later reuses the
       // IDs, which the server dedupes, so nothing lands twice.
@@ -180,18 +315,20 @@ final class ShareModel {
   // MARK: Hand to the app
 
   /// Send Later: the app sends it on its next return to the foreground.
-  func sendLater() -> Bool {
-    save(.send)
+  func sendLater() async -> Bool {
+    guard !isSendingOrSaving else { return false }
+    dictation.teardown()
+    return await save(.send)
   }
 
   /// Continue in OpenCode: the session's draft, opened in the app.
-  func saveToContinue() -> Bool {
-    guard canContinue, save(.openInComposer) else { return false }
+  func saveToContinue() async -> Bool {
+    guard canContinue, await save(.openInComposer) else { return false }
     phase = .continuing
     return true
   }
 
-  private func save(_ delivery: ShareHandoff.Delivery) -> Bool {
+  private func save(_ delivery: ShareHandoff.Delivery) async -> Bool {
     guard let targets, let store, let destination else { return false }
     let handoff = ShareComposition.handoff(
       targets: targets, destination: destination, text: composedText,
@@ -199,8 +336,14 @@ final class ShareModel {
       messageID: delivery == .send && mayHaveReachedServer ? messageID : nil,
       newSessionID: delivery == .send && mayHaveReachedServer ? newSessionID : nil
     )
+    let imageData = images.map(\.jpeg)
+    let fileURLs = files.map(\.url)
+    isSaving = true
+    defer { isSaving = false }
     do {
-      try store.save(handoff, images: images.map(\.jpeg), files: files.map(\.url))
+      try await Task.detached(priority: .userInitiated) {
+        try store.save(handoff, images: imageData, files: fileURLs)
+      }.value
       discardFiles()
       return true
     } catch {

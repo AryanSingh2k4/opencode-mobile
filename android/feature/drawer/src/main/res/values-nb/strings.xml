@@ -22,6 +22,12 @@
     <string name="drawer_new_session">Ny sesjon</string>
     <string name="drawer_start_voice_call_description">Start talesamtale</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Sesjoner</string>
+    <string name="drawer_shortcut_search">Søk etter sesjoner</string>
+    <string name="drawer_shortcut_previous">Forrige sesjon</string>
+    <string name="drawer_shortcut_next">Neste sesjon</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Arkivert</string>
     <string name="drawer_archived_search_placeholder">Søk i arkiverte</string>
@@ -38,7 +44,6 @@
     <string name="drawer_mark_as_unread">Merk som ulest</string>
     <string name="drawer_mute">Demp</string>
     <string name="drawer_unmute">Opphev demping</string>
-    <string name="drawer_hide">Skjul</string>
     <string name="drawer_unhide">Vis igjen</string>
     <string name="drawer_move_up">Flytt opp</string>
     <string name="drawer_move_down">Flytt ned</string>
@@ -142,6 +147,7 @@
         <item quantity="one">Kunne ikke slette %1$d sesjon</item>
         <item quantity="other">Kunne ikke slette %1$d sesjoner</item>
     </plurals>
+    <string name="drawer_rename_session_error">Kunne ikke gi «%1$s» nytt navn</string>
     <string name="drawer_archive_error">Kunne ikke arkivere «%1$s»</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">Kunne ikke arkivere %1$d sesjon</item>

@@ -89,179 +89,17 @@ struct BackgroundWorkTests {
 
   // MARK: Move to Background
 
-  /// Hidden for now (`MoveToBackground.showsManualAction`): blocking work
-  /// arms no hint, nothing offers the move, and a steer still moves it.
-  @Test func manualMoveToBackgroundIsHiddenByDefault() async {
-    let clock = TestClock()
-    var state = SessionFeature.State(server: server, session: session, cachedItems: [])
-    state.isExternallyActive = true
-    #expect(!state.offersManualMoveToBackground)
-    let calls = LockIsolated<[String]>([])
-    let store = TestStore(initialState: state) { SessionFeature() } withDependencies: {
-      $0.continuousClock = clock
-      $0.uuid = .incrementing
-      $0.openCodeClient.moveToBackground = { _, id in calls.withValue { $0.append("background:\(id)") } }
-      $0.openCodeClient.message = { _, _, _ throws(OpenCodeClientError) in
-        throw OpenCodeClientError(message: "Missing", statusCode: 404)
-      }
-      $0.openCodeClient.sendPrompt = { _, id, text, _, _, _, delivery in
-        calls.withValue { $0.append("prompt:\(id):\(delivery.rawValue):\(text)") }
-      }
-      $0.openCodeClient.runningShells = { _, _ in [] }
-      $0.openCodeClient.pendingInputs = { _, _ in [] }
-      $0.openCodeClient.waitForIdle = { _, _ in try? await Task.sleep(for: .seconds(3600)) }
-    }
-    await show([runningTool()], in: store)
-    #expect(store.state.foregroundWork?.key == "msg_a-tool-call_1")
-    await clock.advance(by: .seconds(10))
-    #expect(store.state.movableWorkKey == nil)
-    #expect(!store.state.showsMoveToBackground)
-    await store.send(.moveToBackgroundTapped)
-    #expect(calls.value.isEmpty)
-
-    store.exhaustivity = .off(showSkippedAssertions: false)
-    await store.send(\.binding.draft, "Check the failing snapshot")
-    await store.send(.sendTapped)
-    await store.receive(.moveToBackgroundFinished(sessionID: session.id, key: "msg_a-tool-call_1", nil, isAutomatic: true))
-    await store.receive(\.promptAdmitted)
-    #expect(calls.value == ["background:ses_bg", "prompt:ses_bg:steer:Check the failing snapshot"])
-    await store.skipInFlightEffects()
-  }
-
-  @Test func cachedBlockingWorkArmsItsHintOnActivation() async {
-    let clock = TestClock()
-    let now = Date(timeIntervalSince1970: 100)
-    var state = SessionFeature.State(server: server, session: session,
-      cachedItems: [runningTool(startedAt: now.addingTimeInterval(-2.5))], isRunning: true)
-    state.initialTranscriptIsFresh = true
-    state.offersManualMoveToBackground = true
-    state.familyReadAt = now
-    let store = TestStore(initialState: state) { SessionFeature() } withDependencies: {
-      $0.continuousClock = clock
-      $0.date = .constant(now)
-      $0.openCodeClient.modelCatalog = { _, _ in .init(models: []) }
-      $0.openCodeClient.runningShells = { _, _ in [] }
-      $0.openCodeClient.familyPendingRequests = { _, _, _ in .init(permissions: []) }
-      $0.openCodeClient.pendingInputs = { _, _ in [] }
-    }
-    store.exhaustivity = .off(showSkippedAssertions: false)
-    await store.send(.firstContentFrameRendered)
-    await clock.advance(by: .milliseconds(500))
-    await store.receive(.backgroundHintElapsed("msg_a-tool-call_1"))
-    #expect(store.state.showsMoveToBackground)
-    await store.skipInFlightEffects()
-  }
-
-  @Test func blockingShellOffersMoveToBackgroundAfterThreeSecondsAndMovesIt() async {
-    let clock = TestClock()
-    var state = SessionFeature.State(server: server, session: session, cachedItems: [])
-    state.isExternallyActive = true
-    state.offersManualMoveToBackground = true
-    let moved = LockIsolated<[String]>([])
-    let listed = OpenCodeShell(id: "sh_1", command: "bun run build --watch", sessionID: session.id, isListed: true)
-    let store = TestStore(initialState: state) { SessionFeature() } withDependencies: {
-      $0.continuousClock = clock
-      $0.openCodeClient.moveToBackground = { _, id in moved.withValue { $0.append(id) } }
-      $0.openCodeClient.runningShells = { _, directory in
-        #expect(directory == "/project")
-        return [listed]
-      }
-    }
-    let tool = runningTool()
-    await show([tool], in: store)
-    #expect(store.state.foregroundWork?.key == "msg_a-tool-call_1")
-    await clock.advance(by: .milliseconds(2_900))
-    #expect(!store.state.showsMoveToBackground, "The TUI waits three seconds before offering")
-    await clock.advance(by: .milliseconds(100))
-    await store.receive(.backgroundHintElapsed("msg_a-tool-call_1")) { $0.movableWorkKey = "msg_a-tool-call_1" }
-    #expect(store.state.showsMoveToBackground)
-
-    await store.send(.moveToBackgroundTapped) { $0.movedWorkKeys = ["msg_a-tool-call_1"] }
-    #expect(!store.state.showsMoveToBackground, "The offer leaves as soon as it is taken")
-    await store.receive(.moveToBackgroundFinished(sessionID: session.id, key: "msg_a-tool-call_1", nil))
-    await store.receive(\.shellsResponse) { $0.shells = [listed] }
-    await store.receive(\.jobsResponse)
-    #expect(moved.value == [session.id])
-
-    // The server settles the tool; the shell now outlives it in the capsule.
-    let settled = runningTool(status: .completed)
-    await show([settled], in: store) { $0.movableWorkKey = nil }
-    #expect(store.state.backgroundShells == [listed])
-  }
-
-  @Test func serverStartTimeShortensTheWaitForAShell() async {
-    let clock = TestClock()
-    let now = Date(timeIntervalSince1970: 1_800_000_000)
-    var state = SessionFeature.State(server: server, session: session, cachedItems: [])
-    state.isExternallyActive = true
-    state.offersManualMoveToBackground = true
-    let store = TestStore(initialState: state) { SessionFeature() } withDependencies: {
-      $0.continuousClock = clock
-      $0.date = .constant(now)
-    }
-    let shell = runningTool(startedAt: now.addingTimeInterval(-2.5))
-    await show([shell], in: store)
-    await clock.advance(by: .milliseconds(500))
-    await store.receive(.backgroundHintElapsed("msg_a-tool-call_1")) { $0.movableWorkKey = "msg_a-tool-call_1" }
-
-    // A refresh that only learns the start time keeps the offer up.
-    let refreshed = runningTool(startedAt: now.addingTimeInterval(-10))
-    await show([refreshed], in: store)
-    #expect(store.state.showsMoveToBackground)
-  }
-
-  @Test func quickToolsAndIdleSessionsNeverOfferIt() async {
-    let clock = TestClock()
-    var state = SessionFeature.State(server: server, session: session, cachedItems: [])
-    state.isExternallyActive = true
-    state.offersManualMoveToBackground = true
-    let store = TestStore(initialState: state) { SessionFeature() } withDependencies: {
-      $0.continuousClock = clock
-    }
-    let tool = runningTool()
-    await show([tool], in: store)
-    await clock.advance(by: .seconds(1))
-    let done = runningTool(status: .completed)
-    await show([done], in: store)
-    await clock.advance(by: .seconds(5))
-
-    let read = runningTool(name: "read")
-    await show([read], in: store)
-    #expect(store.state.foregroundWork == nil, "Only shells can move")
-
+  @Test func idleSessionHasNoForegroundWork() {
     var idle = SessionFeature.State(server: server, session: session, cachedItems: [runningTool()])
     idle.isExternallyActive = false
     #expect(idle.foregroundWork == nil, "An idle session has nothing blocking it")
   }
 
-  @Test func failedMoveRestoresTheOffer() async {
-    let clock = TestClock()
-    var state = SessionFeature.State(server: server, session: session, cachedItems: [runningTool()])
-    state.isExternallyActive = true
-    state.offersManualMoveToBackground = true
-    state.movableWorkKey = "msg_a-tool-call_1"
-    let store = TestStore(initialState: state) { SessionFeature() } withDependencies: {
-      $0.continuousClock = clock
-      $0.uuid = .incrementing
-      $0.openCodeClient.moveToBackground = { _, _ throws(OpenCodeClientError) in
-        throw OpenCodeClientError(message: "Not found", statusCode: 404)
-      }
-    }
-    await store.send(.moveToBackgroundTapped) { $0.movedWorkKeys = ["msg_a-tool-call_1"] }
-    let error = OpenCodeClientError(message: "Not found", statusCode: 404)
-    await store.receive(.moveToBackgroundFinished(sessionID: session.id, key: "msg_a-tool-call_1", error)) {
-      $0.movedWorkKeys = []
-      $0.items.append(.info(id: "info-00000000-0000-0000-0000-000000000000", text: "Couldn’t move to background: Not found"))
-    }
-    #expect(store.state.showsMoveToBackground)
-  }
-
-  @Test func steeringWithBlockingShellOverThreeSecondsMovesItToBackgroundThenSteersInOrder() async {
+  @Test func steeringWithBlockingShellMovesItToBackgroundThenSteersInOrder() async {
     let clock = TestClock()
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     var state = SessionFeature.State(server: server, session: session, cachedItems: [])
     state.isExternallyActive = true
-    state.offersManualMoveToBackground = true
     state.draft = "Check the failing snapshot"
     let calls = LockIsolated<[String]>([])
     let listed = OpenCodeShell(id: "sh_1", command: "bun run build --watch", sessionID: session.id, isListed: true)
@@ -280,18 +118,15 @@ struct BackgroundWorkTests {
       }
       $0.openCodeClient.runningShells = { _, _ in [listed] }
       $0.openCodeClient.pendingInputs = { _, _ in [] }
-      $0.openCodeClient.waitForIdle = { _, _ in try? await Task.sleep(for: .seconds(3600)) }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.neverIdle
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     await show([runningTool()], in: store)
-    await clock.advance(by: .seconds(3))
-    await store.receive(.backgroundHintElapsed("msg_a-tool-call_1"))
-    #expect(store.state.showsMoveToBackground)
+    #expect(store.state.foregroundWork?.key == "msg_a-tool-call_1")
 
     await store.send(.sendTapped)
-    #expect(!store.state.showsMoveToBackground)
     #expect(store.state.movedWorkKeys == ["msg_a-tool-call_1"])
-    await store.receive(.moveToBackgroundFinished(sessionID: session.id, key: "msg_a-tool-call_1", nil, isAutomatic: true))
+    await store.receive(.moveToBackgroundFinished(sessionID: session.id, key: "msg_a-tool-call_1", nil))
     await store.receive(\.promptAdmitted)
     await store.receive(\.shellsResponse) { $0.shells = [listed] }
     #expect(calls.value == ["background:ses_bg", "prompt:ses_bg:steer:Check the failing snapshot"])
@@ -322,15 +157,14 @@ struct BackgroundWorkTests {
       }
       $0.openCodeClient.runningShells = { _, _ in [] }
       $0.openCodeClient.pendingInputs = { _, _ in [] }
-      $0.openCodeClient.waitForIdle = { _, _ in try? await Task.sleep(for: .seconds(3600)) }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.neverIdle
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     await show([runningTool(startedAt: now.addingTimeInterval(-1.5))], in: store)
     await clock.advance(by: .seconds(1))
-    #expect(!store.state.showsMoveToBackground)
 
     await store.send(.sendTapped)
-    await store.receive(.moveToBackgroundFinished(sessionID: session.id, key: "msg_a-tool-call_1", nil, isAutomatic: true))
+    await store.receive(.moveToBackgroundFinished(sessionID: session.id, key: "msg_a-tool-call_1", nil))
     await store.receive(\.promptAdmitted)
     await store.send(\.binding.draft, "And the header")
     await store.send(.sendTapped)
@@ -364,7 +198,7 @@ struct BackgroundWorkTests {
       }
       $0.openCodeClient.runningShells = { _, _ in [] }
       $0.openCodeClient.pendingInputs = { _, _ in [] }
-      $0.openCodeClient.waitForIdle = { _, _ in try? await Task.sleep(for: .seconds(3600)) }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.neverIdle
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     await store.send(.sendTapped)
@@ -377,8 +211,6 @@ struct BackgroundWorkTests {
     let clock = TestClock()
     var state = SessionFeature.State(server: server, session: session, cachedItems: [runningTool()])
     state.isExternallyActive = true
-    state.offersManualMoveToBackground = true
-    state.movableWorkKey = "msg_a-tool-call_1"
     state.draft = "After the watcher finishes"
     let calls = LockIsolated<[String]>([])
     let store = TestStore(initialState: state) { SessionFeature() } withDependencies: {
@@ -394,14 +226,13 @@ struct BackgroundWorkTests {
         calls.withValue { $0.append("prompt:\(id):\(delivery.rawValue):\(text)") }
       }
       $0.openCodeClient.pendingInputs = { _, _ in [] }
-      $0.openCodeClient.waitForIdle = { _, _ in try? await Task.sleep(for: .seconds(3600)) }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.neverIdle
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     await store.send(.queueTapped)
     await store.receive(\.promptAdmitted)
     #expect(calls.value == ["prompt:ses_bg:queue:After the watcher finishes"])
     #expect(store.state.movedWorkKeys.isEmpty)
-    #expect(store.state.showsMoveToBackground)
     await store.skipInFlightEffects()
   }
 
@@ -431,7 +262,7 @@ struct BackgroundWorkTests {
         calls.withValue { $0.append("prompt:\(id):\(delivery.rawValue):\(text)") }
       }
       $0.openCodeClient.pendingInputs = { _, _ in [] }
-      $0.openCodeClient.waitForIdle = { _, _ in try? await Task.sleep(for: .seconds(3600)) }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.neverIdle
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     await store.send(.sendTapped)
@@ -441,12 +272,10 @@ struct BackgroundWorkTests {
     await store.skipInFlightEffects()
   }
 
-  @Test func backgroundFailureStillSendsTheSteerAndKeepsTheFallback() async {
+  @Test func backgroundFailureStillSendsTheSteerAndClearsMovedKey() async {
     let clock = TestClock()
     var state = SessionFeature.State(server: server, session: session, cachedItems: [runningTool()])
     state.isExternallyActive = true
-    state.offersManualMoveToBackground = true
-    state.movableWorkKey = "msg_a-tool-call_1"
     state.draft = "Stop watching and run once"
     let calls = LockIsolated<[String]>([])
     let error = OpenCodeClientError(message: "Not found", statusCode: 404)
@@ -464,27 +293,25 @@ struct BackgroundWorkTests {
         calls.withValue { $0.append("prompt:\(id):\(delivery.rawValue):\(text)") }
       }
       $0.openCodeClient.pendingInputs = { _, _ in [] }
-      $0.openCodeClient.waitForIdle = { _, _ in try? await Task.sleep(for: .seconds(3600)) }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.neverIdle
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     await store.send(.sendTapped)
-    await store.receive(.moveToBackgroundFinished(sessionID: session.id, key: "msg_a-tool-call_1", error, isAutomatic: true))
+    await store.receive(.moveToBackgroundFinished(sessionID: session.id, key: "msg_a-tool-call_1", error))
     await store.receive(\.promptAdmitted)
     #expect(calls.value == ["background:ses_bg", "prompt:ses_bg:steer:Stop watching and run once"])
-    #expect(store.state.showsMoveToBackground, "The manual fallback stays when auto-backgrounding fails")
+    #expect(store.state.movedWorkKeys.isEmpty, "Failed auto-backgrounding clears the moved key so a later steer can retry")
     #expect(store.state.queuedInputs.map(\.text) == ["Stop watching and run once"])
     #expect(!store.state.items.contains { if case .info = $0 { true } else { false } })
     await store.skipInFlightEffects()
   }
 
   /// A steer waiting behind another send claims the work; moved to the
-  /// queue before it's posted, it lets the claim go, so the Working line
-  /// offers the move again and nothing is moved.
+  /// queue before it's posted, it lets the claim go so a later steer can move
+  /// it and nothing is moved.
   @Test func aSteerMovedToTheQueueBeforeItsPostReleasesItsClaim() async {
     var state = SessionFeature.State(server: server, session: session, cachedItems: [runningTool()])
     state.isExternallyActive = true
-    state.offersManualMoveToBackground = true
-    state.movableWorkKey = "msg_a-tool-call_1"
     let calls = LockIsolated<[String]>([])
     let gate = AsyncStream<Void>.makeStream()
     let store = TestStore(initialState: state) { SessionFeature() } withDependencies: {
@@ -500,7 +327,7 @@ struct BackgroundWorkTests {
       }
       $0.openCodeClient.runningShells = { _, _ in [] }
       $0.openCodeClient.pendingInputs = { _, _ in [] }
-      $0.openCodeClient.waitForIdle = { _, _ in try? await Task.sleep(for: .seconds(3600)) }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.neverIdle
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     await store.send(\.binding.draft, "First")
@@ -508,12 +335,10 @@ struct BackgroundWorkTests {
     await store.send(\.binding.draft, "Second")
     await store.send(.sendTapped)
     #expect(store.state.movedWorkKeys == ["msg_a-tool-call_1"])
-    #expect(!store.state.showsMoveToBackground)
     let steer = try? #require(store.state.queuedInputs.last { $0.text == "Second" })
     await store.send(.pendingInputMoveToQueueTapped(steer?.id ?? ""))
     #expect(store.state.movedWorkKeys.isEmpty)
     #expect(store.state.autoBackgroundClaims.isEmpty)
-    #expect(store.state.showsMoveToBackground, "The Working line offers it again")
 
     // Send Now claims it afresh, and the steer moves it when it's posted.
     await store.send(.pendingInputSendNowTapped(steer?.id ?? ""))
@@ -533,7 +358,6 @@ struct BackgroundWorkTests {
   @Test func aSteerDeletedBeforeItsPostReleasesItsClaim() async {
     var state = SessionFeature.State(server: server, session: session, cachedItems: [runningTool()])
     state.isExternallyActive = true
-    state.movableWorkKey = "msg_a-tool-call_1"
     let gate = AsyncStream<Void>.makeStream()
     let calls = LockIsolated<[String]>([])
     let store = TestStore(initialState: state) { SessionFeature() } withDependencies: {
@@ -548,7 +372,7 @@ struct BackgroundWorkTests {
       }
       $0.openCodeClient.cancelPendingInput = { _, _, _ in }
       $0.openCodeClient.pendingInputs = { _, _ in [] }
-      $0.openCodeClient.waitForIdle = { _, _ in try? await Task.sleep(for: .seconds(3600)) }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.neverIdle
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     await store.send(\.binding.draft, "First")
@@ -570,8 +394,6 @@ struct BackgroundWorkTests {
     let queued = OpenCodePendingInput(id: "msg_queued", text: "Run this now", delivery: .queue)
     var state = SessionFeature.State(server: server, session: session, cachedItems: [runningTool()])
     state.isExternallyActive = true
-    state.offersManualMoveToBackground = true
-    state.movableWorkKey = "msg_a-tool-call_1"
     state.queuedInputs = [queued]
     let calls = LockIsolated<[String]>([])
     let listed = OpenCodeShell(id: "sh_1", command: "bun run build --watch", sessionID: session.id, isListed: true)
@@ -591,8 +413,7 @@ struct BackgroundWorkTests {
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     await store.send(.pendingInputSendNowTapped(queued.id))
-    #expect(!store.state.showsMoveToBackground)
-    await store.receive(.moveToBackgroundFinished(sessionID: session.id, key: "msg_a-tool-call_1", nil, isAutomatic: true))
+    await store.receive(.moveToBackgroundFinished(sessionID: session.id, key: "msg_a-tool-call_1", nil))
     await store.finish()
     // The shells re-list (racing the PATCH) once the work has moved.
     #expect(calls.value.first == "background:ses_bg")
@@ -1040,5 +861,155 @@ struct BackgroundWorkTests {
     #expect(dismissedVelocity == 0)
     #expect(!controller.drag.isDragging && !controller.drag.isReturning)
     #expect(controller.drag.offset == 70)
+  }
+
+  @Test func aSideQuestionThatFailsCanBeAskedAgain() async throws {
+    let id = UUID(0)
+    let asked = Date(timeIntervalSince1970: 0)
+    let prompt = OpenCodeGeneration(text: "Why?", attachments: [.init(data: Data([1]), mime: "image/png")])
+    var question = SideQuestion(id: id, question: "Why?", askedAt: asked, prompt: prompt)
+    question.finish(.failure(OpenCodeClientError(message: "Offline")), at: asked)
+    #expect(question.failure == "Offline")
+    #expect(question.isUnread)
+    var state = SessionFeature.State(server: server, session: session, cachedItems: [])
+    state.sideQuestions = [question]
+    let store = TestStore(initialState: state) { SessionFeature() } withDependencies: {
+      $0.date.now = Date(timeIntervalSince1970: 20)
+    }
+    await store.send(.sideQuestion(.retryTapped(id))) {
+      $0.sideQuestions[0].askedAt = Date(timeIntervalSince1970: 20)
+      $0.sideQuestions[0].failure = nil
+      $0.sideQuestions[0].isUnread = false
+    }
+    await store.receive(.delegate(.answerSideQuestion(sessionID: "ses_bg", id: id, prompt)))
+    await store.send(.sideQuestion(.finished(id: id, .success("  "), at: Date(timeIntervalSince1970: 25)))) {
+      $0.sideQuestions[0].failure = "The model replied without any text."
+      $0.sideQuestions[0].isUnread = true
+    }
+  }
+
+  @Test func theSideQuestionCapsuleShowsWhatNeedsAttentionFirst() {
+    let date = Date(timeIntervalSince1970: 0)
+    let answering = SideQuestion(id: UUID(1), question: "A", askedAt: date)
+    var unread = SideQuestion(id: UUID(2), question: "B", askedAt: date)
+    unread.finish(.success("Yes"), at: date)
+    var read = unread
+    read.isUnread = false
+    var failed = SideQuestion(id: UUID(3), question: "C", askedAt: date)
+    failed.finish(.failure(OpenCodeClientError(message: "Offline")), at: date)
+    var seenFailure = failed
+    seenFailure.isUnread = false
+
+    #expect([failed, unread, answering].look == .init(shape: .answering, isUnread: true))
+    #expect([failed, unread].look == .init(shape: .answered, isUnread: true))
+    #expect([failed, read].look == .init(shape: .failed))
+    #expect([seenFailure, read].look == .init(shape: .answered))
+    #expect([seenFailure].look == .init(shape: .failed))
+    #expect([unread, read, answering].opensOn == unread.id)
+    #expect([read, seenFailure].opensOn == seenFailure.id)
+  }
+
+  @Test func theSideQuestionGlyphRestsOnceItsAnswerHasArrived() {
+    let mark = SideQuestionMark(.init(shape: .answering))
+    func play(_ seconds: Double) {
+      for _ in 0..<Int(seconds * 60) {
+        mark.step(1.0 / 60)
+        _ = mark.fill(GyroCell.seven)
+      }
+    }
+    play(3)
+    #expect(!mark.isResting)
+    mark.set(.init(shape: .answered, isUnread: true))
+    play(0.1)
+    #expect(mark.fill(GyroCell.seven).heat > 0.5)
+    play(2)
+    #expect(mark.isResting)
+    let rested = mark.fill(GyroCell.seven)
+    #expect(rested.heat == 0)
+    #expect(rested.weights[.blue] ?? 0 > 0.99)
+
+    let unseen = SideQuestionMark(.init(shape: .answering))
+    _ = unseen.fill(GyroCell.seven)
+    unseen.set(.init(shape: .answered, isUnread: true), immediate: true)
+    #expect(unseen.fill(GyroCell.seven).heat == 0)
+    #expect(unseen.isResting)
+
+    let still = SideQuestionMark(.init(shape: .answering), reduceMotion: true)
+    _ = still.fill(GyroCell.seven)
+    #expect(still.isResting)
+  }
+
+  private func subagent(id: String, title: String, parentID: String) -> OpenCodeSession {
+    OpenCodeSession(id: id, title: title, projectID: "p", directory: "/p", updatedAt: .distantPast, parentID: parentID)
+  }
+
+  @Test func subagentTreeKeepsFlatListsUnchanged() {
+    let a = subagent(id: "ses_1", title: "First", parentID: "ses_root")
+    let b = subagent(id: "ses_2", title: "Second", parentID: "ses_root")
+    let rows = SubagentTree.rows(from: [a, b])
+    #expect(rows.map(\.id) == ["ses_1", "ses_2"])
+    #expect(rows.allSatisfy { $0.depth == 0 && !$0.drawsGuides && $0.parentTitle == nil })
+    #expect(SubagentTree.rows(from: []).isEmpty)
+  }
+
+  @Test func subagentTreeOrdersNestedRowsDepthFirstWithRails() {
+    let top0 = subagent(id: "ses_1", title: "Top A", parentID: "ses_root")
+    let top1 = subagent(id: "ses_2", title: "Top B", parentID: "ses_root")
+    let top2 = subagent(id: "ses_3", title: "Top C", parentID: "ses_root")
+    let child0 = subagent(id: "ses_4", title: "Child A1", parentID: top0.id)
+    let grand0 = subagent(id: "ses_5", title: "Grand A1a", parentID: child0.id)
+    let child0b = subagent(id: "ses_6", title: "Child A2", parentID: top0.id)
+    let child1 = subagent(id: "ses_7", title: "Child B1", parentID: top1.id)
+
+    let rows = SubagentTree.rows(from: [top0, top1, top2, child0, grand0, child0b, child1])
+    #expect(rows.map(\.id) == ["ses_1", "ses_4", "ses_5", "ses_6", "ses_2", "ses_7", "ses_3"])
+    #expect(rows.map(\.depth) == [0, 1, 2, 1, 0, 1, 0])
+    #expect(rows.map(\.parentTitle) == [nil, "Top A", "Child A1", "Top A", nil, "Top B", nil])
+    #expect(rows.map(\.hasVisibleChildren) == [true, true, false, false, true, false, false])
+    #expect(rows.map(\.hasFollowingSibling) == [false, true, false, false, false, false, false])
+    #expect(rows.map(\.ancestorContinues) == [[], [], [true], [], [], [], []])
+  }
+
+  @Test func subagentTreeSkipsUnlistedIntermediateParentsAndHandlesOrphans() {
+    let top = subagent(id: "ses_top", title: "Orchestrator", parentID: "ses_root")
+    let grand = subagent(id: "ses_grand", title: "Worker", parentID: "ses_idle_mid")
+    let orphan = subagent(id: "ses_orphan", title: "Standalone", parentID: "ses_idle_top")
+    let parents = [
+      "ses_top": "ses_root",
+      "ses_idle_mid": "ses_top",
+      "ses_grand": "ses_idle_mid",
+      "ses_idle_top": "ses_root",
+      "ses_orphan": "ses_idle_top",
+    ]
+    let rows = SubagentTree.rows(from: [grand, orphan, top], parents: parents)
+    #expect(rows.map(\.id) == ["ses_orphan", "ses_top", "ses_grand"])
+    #expect(rows.map(\.depth) == [0, 0, 1])
+    #expect(rows[2].parentTitle == "Orchestrator")
+    #expect(rows[0].drawsGuides == false)
+    #expect(rows[1].hasVisibleChildren == true)
+  }
+
+  @Test func subagentTreeCapsVisualDepthWithoutBreakingRailsAndSurvivesCycles() {
+    let d0 = subagent(id: "s0", title: "0", parentID: "root")
+    let d1 = subagent(id: "s1", title: "1", parentID: "s0")
+    let d2 = subagent(id: "s2", title: "2", parentID: "s1")
+    let d3 = subagent(id: "s3", title: "3", parentID: "s2")
+    let d4 = subagent(id: "s4", title: "4", parentID: "s3")
+    let d5 = subagent(id: "s5", title: "5", parentID: "s4")
+    let d4b = subagent(id: "s6", title: "4b", parentID: "s3")
+    let rows = SubagentTree.rows(from: [d0, d1, d2, d3, d4, d5, d4b])
+    #expect(rows.map(\.visualDepth) == [0, 1, 2, 3, 4, 4, 4])
+    // s4 and s5 share the clamped column under s3, so s4 draws no stray stem and keeps the rail to s5 and s6.
+    #expect(rows[4].hasVisibleChildren == false)
+    #expect(rows[4].hasFollowingSibling == true)
+    #expect(rows[5].hasFollowingSibling == true)
+    #expect(rows[6].hasFollowingSibling == false)
+    #expect(rows[5].depth == 5)
+
+    let c1 = subagent(id: "c1", title: "Cycle 1", parentID: "c2")
+    let c2 = subagent(id: "c2", title: "Cycle 2", parentID: "c1")
+    let cycled = SubagentTree.rows(from: [c1, c2])
+    #expect(cycled.map(\.id) == ["c1", "c2"])
+    #expect(cycled.map(\.depth) == [0, 1])
   }
 }

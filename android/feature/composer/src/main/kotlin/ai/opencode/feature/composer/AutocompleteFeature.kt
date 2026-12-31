@@ -251,12 +251,6 @@ data class ComposerAutocompleteHost(
  */
 sealed interface ComposerCommandOutcome {
     /**
-     * `if state.session != nil { state.pendingModel = nil }` (the refresh and idle wait are in the
-     * effect).
-     */
-    data object Succeeded : ComposerCommandOutcome
-
-    /**
      * `state.isAwaitingReply = false; state.keepAsDraft(failure.draft); state.dictationError =
      * failure.error.message` (the error haptic and log already happened).
      */
@@ -418,7 +412,7 @@ object ComposerAutocompleteReducer {
                             clock.sleep(fileSearchDebounce)
                             if (!stillActive()) return@run
                             try {
-                                val files = client.findFiles(server, directory, query, limit)
+                                val files = client.findMentionPaths(server, directory, query, limit)
                                 if (!stillActive()) return@run
                                 send(env.embed(ComposerAutocompleteAction.FilesLoaded(generation, directory, query, files)))
                             } catch (cancellation: CancellationException) {
@@ -656,7 +650,6 @@ object ComposerAutocompleteReducer {
                                 send(env.replyCompleted(sessionID))
                             }.cancellable(env.cancelCommandWaitID, cancelInFlight = true),
                         ),
-                        command = ComposerCommandOutcome.Succeeded,
                     )
                 }
 

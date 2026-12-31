@@ -40,10 +40,25 @@ struct HomeFeature {
     }
     @ObservationStateIgnored var activeSessionIDs: Set<String> {
       didSet {
+        syncWorkingSessionIDs()
         syncObservedBusyTopIDs()
         syncObservedCatchUpPreview(bumpRevision: true)
       }
     }
+    /// Running background jobs that keep a session Working
+    /// (`OpenCodeJob.isWorkingBackground`), keyed by job ID. Kept separate
+    /// from `activeSessionIDs` so execution-only state (composer Stop,
+    /// `isRunning`, voice reply watch, Live Activity) stays unchanged.
+    @ObservationStateIgnored var runningJobs: [String: OpenCodeJob] = [:] {
+      didSet {
+        syncWorkingSessionIDs()
+        syncObservedBusyTopIDs()
+      }
+    }
+    /// Cached union of `activeSessionIDs` and `runningJobs` owners so
+    /// per-action notice and badge snapshots compare by buffer identity in O(1)
+    /// when nothing changed.
+    @ObservationStateIgnored private(set) var workingSessionIDs: Set<String> = []
     /// Known `childID → parentID` links. A parent never changes, so links
     /// are merged in from snapshots, `session.created` and the families this
     /// Home has read, never replaced.
@@ -51,20 +66,32 @@ struct HomeFeature {
       didSet { syncObservedBusyTopIDs() }
     }
     /// Top-most busy ancestors and busy listed sessions derived from
-    /// `activeSessionIDs` and `knownParents`. Observed by `busySessionIDs` so
+    /// `workingSessionIDs` and `knownParents`. Observed by `busySessionIDs` so
     /// unlisted subagent creation or start/stop under an already-busy root
     /// session never invalidates `HomeView` or the drawer `List`, while every
     /// listed row and root ancestor updates.
     private var observedBusyTopIDs: Set<String> = []
 
+    private mutating func syncWorkingSessionIDs() {
+      var next = activeSessionIDs
+      if !runningJobs.isEmpty {
+        for job in runningJobs.values where job.isWorkingBackground {
+          next.insert(job.ownerSessionID)
+        }
+      }
+      if workingSessionIDs != next {
+        workingSessionIDs = next
+      }
+    }
+
     mutating func syncObservedBusyTopIDs() {
       let next: Set<String>
-      if activeSessionIDs.isEmpty {
+      if workingSessionIDs.isEmpty {
         next = []
       } else {
         let parents = knownParents
         let listedIDs = Set(sessions.map(\.id))
-        next = SessionActivity.ancestors(of: activeSessionIDs, parents: parents)
+        next = SessionActivity.ancestors(of: workingSessionIDs, parents: parents)
           .filter { parents[$0] == nil || listedIDs.contains($0) }
       }
       if observedBusyTopIDs != next {
@@ -76,8 +103,8 @@ struct HomeFeature {
     /// a busy root stays lit after a switch away (`recordActiveAncestry`).
     mutating func syncBusyAncestryFromFamily(deletedSessionID: String? = nil) {
       let removed = deletedSessionID.map { activeSessionParents.removeValue(forKey: $0) != nil } ?? false
-      let recorded = recordActiveAncestry(of: activeSessionIDs)
-      if removed || recorded || (deletedSessionID != nil && !activeSessionIDs.isEmpty) {
+      let recorded = recordActiveAncestry(of: workingSessionIDs)
+      if removed || recorded || (deletedSessionID != nil && !workingSessionIDs.isEmpty) {
         syncObservedBusyTopIDs()
       }
     }
@@ -122,12 +149,14 @@ struct HomeFeature {
       }
     }
 
-    /// Like the TUI and the desktop app, a root is busy while it or anything
-    /// in its family runs: each subagent runs its own session. Shells don't count.
+    /// Like the desktop app, a root is busy while it or anything in its
+    /// family runs an execution, a background Code Mode script, or a
+    /// non-persistent background shell. Persistent shells, image/video jobs,
+    /// and user-started shell events do not count.
     var busySessionIDs: Set<String> {
       _ = observedBusyTopIDs
-      guard !activeSessionIDs.isEmpty else { return [] }
-      return parentSources.busy(activeSessionIDs)
+      guard !workingSessionIDs.isEmpty else { return [] }
+      return parentSources.busy(workingSessionIDs)
     }
 
     /// Every parent link Home knows, including the open and remembered
@@ -182,11 +211,16 @@ struct HomeFeature {
       return sessions.contains { $0.id == id }
     }
 
-    /// Running sessions whose known parent chain does not yet reach a listed root.
+    /// Working sessions whose known parent chain does not yet reach a listed root.
     var unattributedActiveSessionIDs: Set<String> {
-      guard !activeSessionIDs.isEmpty else { return [] }
+      guard !workingSessionIDs.isEmpty else { return [] }
       let parents = knownParents
-      return activeSessionIDs.filter { !isAttributed($0, parents: parents) }
+      let hidden = recentlyDeletedIDs
+      return workingSessionIDs.filter { id in
+        guard !isAttributed(id, parents: parents) else { return false }
+        guard !hidden.isEmpty else { return true }
+        return !hidden.contains(id) && SessionActivity.ancestors(of: [id], parents: parents).isDisjoint(with: hidden)
+      }
     }
     typealias ConnectionStatus = HomeConnectionFeature.State.ConnectionStatus
     /// Writes through to `connection` only on a change: any write into it
@@ -238,12 +272,11 @@ struct HomeFeature {
     @ObservationStateIgnored var transcriptCache: [String: [OpenCodeTranscriptItem]] = [:] {
       didSet { syncObservedCatchUpPreview(bumpRevision: true) }
     }
-    /// Cached transcripts being read again (`refreshCachedTranscript`), and
-    /// when each was last read, so a session already fresh isn't read again.
-    @ObservationStateIgnored var refreshingTranscripts: Set<String> = []
-    /// Those of `refreshingTranscripts` sent at once rather than after a
-    /// delay: already on the wire, so a read wanted now joins them.
-    @ObservationStateIgnored var fetchingTranscripts: Set<String> = []
+    /// Background transcript reads (`refreshCachedTranscript`), either waiting
+    /// out a coalescing delay or already on the wire with an optional preflight
+    /// handle that an uncached tap can adopt.
+    @ObservationStateIgnored var backgroundTranscriptReads: [String: BackgroundTranscriptRead] = [:]
+    @ObservationStateIgnored var snapshotRefreshGate = HomeFeature.SnapshotRefreshGate()
     static let dirtyCachedTranscriptLimit = 16
     /// Cached sessions whose background refresh was cancelled or skipped while
     /// a foreground transcript read had the connection, oldest first and
@@ -256,8 +289,7 @@ struct HomeFeature {
     /// with it whether the read or the tap came first.
     @ObservationStateIgnored var unopenedSeen: [String: Set<String>] = [:]
     /// An uncached session's transcript being read for the tap that opened
-    /// it (`CancelID.selectedTranscript`), with the detail it belongs to: the
-    /// one on screen at the tap, then the one the tap opened. Any other
+    /// it (`CancelID.selectedTranscript`), with the detail it opened. Any other
     /// navigation cancels it, so its reads and retries stop and a late
     /// answer never lands on where the reader went instead.
     var selectedTranscriptFetch: SelectedTranscriptFetch?
@@ -283,6 +315,19 @@ struct HomeFeature {
     /// a burst that cancels one request can't drop them; a new stream clears
     /// them, since it may have missed events.
     @ObservationStateIgnored var runChangesDuringRefresh: [String: Bool] = [:]
+    /// Background job updates seen since the latest server-wide jobs read
+    /// started, re-applied over its response (`nil` means the job stopped
+    /// counting as working). Cleared when a new read starts or a new stream
+    /// connects.
+    @ObservationStateIgnored var jobChangesDuringRefresh: [String: OpenCodeJob?] = [:]
+    /// Sessions (and their known descendants) purged while a server-wide jobs
+    /// read is in flight, so a stale response cannot introduce an initially
+    /// unknown job for a deleted session.
+    @ObservationStateIgnored var deletedSessionsDuringJobsRefresh: Set<String> = []
+    @ObservationStateIgnored var jobsRefreshGate = JobsRefreshGate()
+    /// Idle watermarks whose Done notice was deferred because the session was
+    /// still Working (for example, a background job outlived the execution).
+    @ObservationStateIgnored var pendingDoneNoticeIdle: [String: Int64] = [:]
     @Shared(.pinnedSessionKeys) var pinnedSessionKeys: [String]
     @Shared(.lastViewedSessionIDs) var lastViewedSessionIDs: [String: String]
     @Shared(.openAtLaunchChoices) var openAtLaunchChoices: [String: OpenAtLaunch]
@@ -296,6 +341,7 @@ struct HomeFeature {
     @Shared(.manuallyUnreadSessionKeys) var manuallyUnreadSessionKeys: Set<String>
     @Shared(.mutedSessionKeys) var mutedSessionKeys: Set<String>
     @Shared(.hiddenSessionKeys) var hiddenSessionKeys: Set<String>
+    var sidebarBox = SidebarStateBox()
     struct PendingOpenReadState: Equatable, Sendable {
       var viewedMilliseconds: Int64?
       var wasUnread: Bool
@@ -345,6 +391,7 @@ struct HomeFeature {
       set { notificationState.notifyPlugin = newValue }
     }
     var pendingDeletion: OpenCodeSession?
+    var pendingRename: SessionRenamePrompt?
     var deletionError: String?
     var recentlyDeletedIDs: Set<String> = []
     /// Settings, pushed full screen over the drawer and the session; Back
@@ -353,11 +400,10 @@ struct HomeFeature {
     /// The Voice page Settings opens at, from a failed call's card.
     var settingsVoicePage: VoiceSettingsPage?
     @Presents var sessionDetail: SessionFeature.State?
+#if !APP_STORE
     /// Settings → Experimental → Onboarding Playground, full screen over Settings.
     @Presents var onboardingPlayground: OnboardingPlaygroundFeature.State?
-    /// Settings → Experimental → Show Welcome: the first-run welcome over
-    /// the paired app, closed back to it with nothing unpaired.
-    @Presents var welcome: WelcomeFeature.State?
+#endif
     /// A subagent waiting for its parent to open under it (`sessionTapped`).
     var pendingSubagentPush: OpenCodeSession?
     /// Subagents pushed over `sessionDetail`, bottom first. Each is a screen
@@ -402,13 +448,24 @@ struct HomeFeature {
     /// Home has moved toward another screen, or shows something over the
     /// session: Catch Up, Settings, What’s New, a push, a pending open, or a
     /// confirmation.
+    var presentsOnboardingPlayground: Bool {
+#if !APP_STORE
+      onboardingPlayground != nil
+#else
+      false
+#endif
+    }
+
     var presentsOverHome: Bool {
       catchUp != nil
         || isSettingsShown
         || whatsNew.isPresented
-        || onboardingPlayground != nil
-        || welcome != nil
+        || presentsOnboardingPlayground
         || pendingDeletion != nil
+        || pendingRename != nil
+        || sidebarUI.isListOptionsShown
+        || sidebarUI.hidePromptSessionID != nil
+        || sidebarUI.sectionPrompt != nil
         || inboxSidebarStatus.selection?.isConfirmingDelete == true
         || selectedTranscriptFetch != nil
         || pendingSubagentPush != nil
@@ -541,7 +598,7 @@ struct HomeFeature {
       lastUsed.reserveCapacity(projects.count)
       for session in sessions {
         let projectID = session.projectID
-        if let existing = lastUsed[projectID], existing >= session.updatedAt { continue }
+        if let existing = lastUsed[projectID], !(existing < session.updatedAt) { continue }
         lastUsed[projectID] = session.updatedAt
       }
       return projects.sorted {
@@ -558,6 +615,7 @@ struct HomeFeature {
       activeSessionIDs = snapshot.activeSessionIDs
       activeSessionParents = snapshot.activeSessionParents ?? [:]
       sessionPages.older.next = snapshot.nextCursor
+      syncWorkingSessionIDs()
       syncObservedBusyTopIDs()
       restoreTranscriptCache()
       restoreInitialSession()
@@ -638,17 +696,49 @@ struct HomeFeature {
     /// last live stamp is kept.
   }
 
+  enum BackgroundTranscriptRead: Equatable, Sendable {
+    case delayed
+    case fetching(OpenCodeClient.PreflightTranscript? = nil)
+
+    var preflight: OpenCodeClient.PreflightTranscript? {
+      if case let .fetching(preflight) = self { return preflight }
+      return nil
+    }
+
+    var isFetching: Bool {
+      if case .fetching = self { return true }
+      return false
+    }
+
+    func cancel() {
+      preflight?.cancel()
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+      switch (lhs, rhs) {
+      case (.delayed, .delayed), (.fetching, .fetching): true
+      case (.delayed, .fetching), (.fetching, .delayed): false
+      }
+    }
+  }
+
+  struct SelectedTranscriptFetch: Equatable, Sendable {
+    var sessionID: String
+    /// The detail move the tap opened (`detailGeneration`). Counted rather than
+    /// read from `navigationID`, which a live call keeps across moves.
+    let transition: Int
+    /// Foreground transcript preflight running for this navigation; ignored by
+    /// `==` so state-equality checks stay pure.
+    var preflight: OpenCodeClient.PreflightTranscript? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.sessionID == rhs.sessionID && lhs.transition == rhs.transition
+    }
+  }
+
   /// The row a pending deletion hid. Phone-local data (pins, read state,
   /// cached transcripts) is untouched until the server confirms, so a failure
   /// only needs to put the row back.
-  struct SelectedTranscriptFetch: Equatable, Sendable {
-    var sessionID: String
-    /// The detail move it belongs to (`detailGeneration`): the one on
-    /// screen at the tap, then the one the tap opened. Counted rather than
-    /// read from `navigationID`, which a live call keeps across moves.
-    var transition: Int
-  }
-
   struct DeletionBackup: Equatable, Sendable {
     var session: OpenCodeSession
     var sessionIndex: Int
@@ -736,7 +826,8 @@ struct HomeFeature {
     case sessionTapped(String)
     case togglePin(String)
     case toggleMute(String)
-    case toggleHidden(String)
+    /// Clears a legacy `hidden-sessions.json` entry; Hide itself is retired in favour of Archive.
+    case unhideSession(String)
     /// Open at Launch: the session opens where a new one would; again clears it.
     case toggleOpenAtLaunch(String)
     case movePinUp(String)
@@ -745,6 +836,10 @@ struct HomeFeature {
     case drawerPinSlotChanged
     case drawerRowDropReleased(sessionID: String, pinnedIndex: Int?)
     case drawerRowDropped(sessionID: String, pinnedIndex: Int?)
+    case renameSessionTapped(String)
+    case renameSessionCancelled
+    case renameSessionSubmitted(sessionID: String, title: String)
+    case renameSessionResponse(sessionID: String, serverID: String, title: String, error: OpenCodeClientError?)
     case deleteSessionTapped(String)
     case deleteSessionCancelled
     case deleteSessionConfirmed
@@ -758,10 +853,14 @@ struct HomeFeature {
     case defaultDirectoryLoaded(String)
     case activeAncestryResolved([String: String])
     case attentionRefreshed(Set<String>)
+    /// `nil` means the read failed transiently and only deferred Done notices should flush.
+    case runningJobsRefreshed(serverID: String, [OpenCodeJob]?)
     case sessionDetail(PresentationAction<SessionFeature.Action>)
+#if !APP_STORE
     case onboardingPlayground(PresentationAction<OnboardingPlaygroundFeature.Action>)
-    case welcome(PresentationAction<WelcomeFeature.Action>)
+#endif
     case subagentStack(IdentifiedActionOf<SessionFeature>)
+    case sideQuestionFinished(sessionID: String, id: UUID, Result<String, OpenCodeClientError>)
     /// The screen went back (the back swipe, its button, VoiceOver's
     /// escape) until `depth` subagents remain pushed.
     case subagentsPopped(toDepth: Int)
@@ -782,7 +881,6 @@ struct HomeFeature {
     /// and before `sceneBecameActive`: the 30-minute rule decides here, so
     /// the screen comes back already showing what it chose.
     case sceneWillEnterForeground
-    case sessionNavigationReady(String)
     case selectedTranscriptResponse(sessionID: String, Result<[OpenCodeTranscriptItem], OpenCodeClientError>, pageCursor: SessionFeature.AuthoritativeRefresh.PageCursor? = nil)
     case voiceCallCommand(VoiceCallCommand)
     case dictationCommand(DictationCommand)
@@ -793,6 +891,7 @@ struct HomeFeature {
 #endif
     case feedback(FeedbackFeature.Action)
     case inboxSidebar(InboxSidebarFeature.Action)
+    indirect case sidebar(SidebarAction)
     case sessionPages(SessionPagesAction)
     /// Siri, Shortcuts, a quick action, Spotlight or a link, for this server;
     /// AppFeature has fetched any session the list lacked.
@@ -808,8 +907,8 @@ struct HomeFeature {
     /// beside an iPad's sidebar).
     case drawerLabelAvailabilityChanged(Bool)
     /// Used by the in-app tuning playgrounds to swap fixture states in place.
-    case playgroundSetSessionDetail(SessionFeature.State)
-    case playgroundReplaceState(State)
+    indirect case playgroundSetSessionDetail(SessionFeature.State)
+    indirect case playgroundReplaceState(State)
 
     static var catchUpTapped: Self { .catchUp(.tapped) }
     static func catchUpCardDismissed(sessionID: String, _ disposition: CatchUpDisposition) -> Self {
@@ -826,7 +925,7 @@ struct HomeFeature {
   }
 
   nonisolated enum CancelID: Hashable {
-    case events, refresh, activeAncestry, attention, prefetch, selectedTranscript, deletionError, voiceCallCommands, dictationCommands
+    case events, refresh, activeAncestry, attention, runningJobs, prefetch, selectedTranscript, deletionError, voiceCallCommands, dictationCommands
     case snapshotRetry, lastKnownActivity
     case networkPath, connectionGrace
     case inAppNotice
@@ -834,10 +933,12 @@ struct HomeFeature {
     case sessionActivityWait
     case cachedTranscript(String)
     case linkedSessionOpen
+    case renameSession(String)
     case deleteSession(String)
     case bulkDelete
     case viewReceipt(String)
     case sessionSearch, olderSessions
+    case sidebarHideExpiry
   }
 
   /// Mark All as Read receipts in flight at once.
@@ -849,7 +950,7 @@ struct HomeFeature {
   /// A cached snapshot's running state may show until this deadline, if it
   /// hasn't passed: `lastKnownActivityLifetime` after it was live.
   static func lastKnownActivityDeadline(capturedAt: Date?, now: Date) -> Date? {
-    guard let capturedAt, capturedAt <= now else { return nil }
+    guard let capturedAt, !(now < capturedAt) else { return nil }
     let deadline = capturedAt.addingTimeInterval(lastKnownActivityLifetime)
     return deadline > now ? deadline : nil
   }
@@ -874,6 +975,7 @@ struct HomeFeature {
 
   @Dependency(\.openCodeClient) var openCodeClient
   @Dependency(\.serverLink) var serverLink
+  @Dependency(\.uuid) var uuid
   @Dependency(\.continuousClock) var clock
   @Dependency(\.date.now) var now
   @Dependency(\.homeSnapshotDate) var snapshotDate
@@ -920,32 +1022,21 @@ struct HomeFeature {
     return .run { _ in await pageReader.discard(id) }
   }
 
-  final class BodyCache: @unchecked Sendable {
-    var reduce: ((inout State, Action) -> Effect<Action>)?
+  struct ChildBodyCaches {
     let session = SessionFeature.BodyCache()
-    private(set) var buildCount = 0
-
-    func noteBuilt() {
-      buildCount += 1
-    }
   }
+
+  typealias BodyCache = ReducerBodyCache<State, Action, ChildBodyCaches>
 
   let bodyCache: BodyCache
 
-  init(bodyCache: BodyCache = BodyCache()) {
+  init(bodyCache: BodyCache = BodyCache(ChildBodyCaches())) {
     self.bodyCache = bodyCache
   }
 
   var body: some Reducer<State, Action> {
     Reduce { state, action in
-      if let reduce = bodyCache.reduce {
-        return reduce(&state, action)
-      }
-      let built = builtBody
-      let reduce: (inout State, Action) -> Effect<Action> = { state, action in
-        built._reduce(into: &state, action: action)
-      }
-      bodyCache.reduce = reduce
+      let reduce = bodyCache.reduce ?? bodyCache.install { builtBody }
       return reduce(&state, action)
     }
   }

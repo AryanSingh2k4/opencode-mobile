@@ -837,7 +837,7 @@ class AppFeatureTests {
 
         // Transcript and in-app browser taps on malformed pairing links also preserve Home and active call/dictation.
         val brokenTap = "https://opencode.abc123.opentunnel.xyz/auth/connect/bad!code"
-        val expectedInvalidMessage = "That isn’t an OpenCode pairing code. Run opencode pair --remote on your computer, then scan its QR code or paste the link it prints."
+        val expectedInvalidMessage = "That isn’t an OpenCode pairing code. Open Settings › Pairing in OpenCode Desktop or run opencode pair --remote, then scan the QR code or paste the link."
         store.send(AppFeature.Action.Home(HomeFeature.Action.detail(SessionFeature.Action.LinkTapped(brokenTap)))) {
             it.copy(pairingError = expectedInvalidMessage)
         }
@@ -945,6 +945,50 @@ class AppFeatureTests {
             it.copy(connection = AppFeature.State.Connection.Connected, returnServer = null)
         }
         assertEquals(server, store.state.home?.server)
+        effects.skipInFlightEffects()
+    }
+
+    @Test
+    fun backFromAFailedPairingOpensTheUnreachablePreviousServerOffline() = runTest {
+        val tunnel = OpenCodeServer(
+            url = "https://tunnel.example", username = "opencode", password = "token",
+            alternateURLs = listOf("http://192.168.1.50:4096"),
+        )
+        val other = OpenCodeServer(url = "https://other.example", username = "opencode", password = "token")
+        val session = OpenCodeSession(id = "ses_1", serverTitle = "Cached work", projectID = "proj", directory = "/work", updatedAt = Instant.ofEpochSecond(50))
+        val snapshot = OpenCodeHomeSnapshot(projects = emptyList(), sessions = listOf(session), activeSessionIDs = emptySet())
+        save(other)
+        saveAll(listOf(tunnel))
+        shared.run { shared(ServerSharedKeys.cachedHomeSnapshots).set(mapOf(tunnel.persistenceID to cache(tunnel, snapshot))) }
+        // Pairing another server failed: Back first tries the previous server live.
+        val state = shared.appState().copy(
+            home = null,
+            returnServer = tunnel,
+            connection = AppFeature.State.Connection.Failed(
+                message = "Couldn’t pair",
+                context = AppFeature.FailureContext.of(other, AppFeature.FailureContext.Phase.Pair, 1),
+            ),
+        )
+        val store = store(
+            state,
+            OpenCodeClient.testValue.copy(health = {}, homeSnapshot = { throw OpenCodeClientError("Couldn’t load sessions", statusCode = 502) }),
+        )
+        store.exhaustive = false
+        store.send(AppFeature.Action.ReturnToServerTapped) { it.copy(connection = AppFeature.State.Connection.Connecting) }
+        store.receiveCase<AppFeature.Action.HealthResponse>()
+        store.receiveCase<AppFeature.Action.HomeResponse>()
+        assertEquals(AppFeature.FailureContext.Phase.LoadSessions, store.state.errorPhase)
+
+        // It failed too: Back again opens its cached Home offline instead of retrying.
+        store.send(AppFeature.Action.ReturnToServerTapped)
+        assertNull(store.state.returnServer)
+        assertEquals(AppFeature.State.Connection.Connected, store.state.connection)
+        assertEquals(tunnel, savedServer)
+        assertEquals(tunnel, store.state.home?.server)
+        assertEquals(listOf("ses_1"), store.state.home?.sessions?.map { it.id })
+        assertEquals(HomeConnectionFeature.State.ConnectionStatus.disconnected, store.state.home?.connectionStatus)
+        assertEquals("Couldn’t load sessions", store.state.home?.connectionErrorMessage)
+        assertEquals(false, store.state.home?.credentialsRejected)
         effects.skipInFlightEffects()
     }
 

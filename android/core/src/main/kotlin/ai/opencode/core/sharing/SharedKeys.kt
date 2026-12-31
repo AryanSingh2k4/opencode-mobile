@@ -36,6 +36,7 @@ object SharedKeys {
      * On a hardware keyboard, Ctrl/Cmd-Enter always sends and Shift-Enter always inserts a new line.
      */
     val returnKeySends = SharedKey.appStorage("return-key-sends", false)
+    val sendVoiceAsAudio = SharedKey.appStorage("send-voice-as-audio", false)
 
     /** Settings › Sessions › Show Thinking: the transcript shows the model's thoughts. Off by default. */
     val showThinking = SharedKey.appStorage("show-thinking", false)
@@ -126,6 +127,10 @@ object SharedKeys {
     /** Recently picked models (`model.id`), most recent first. */
     val recentModelIDs = SharedKey.fileStorage<List<String>>(FileDirectory.Documents, "recent-models.json", emptyList())
 
+    /** Settings › Sessions › Open at Launch, per server (`persistenceID`); a server not in it opens [OpenAtLaunch.defaultBase]. */
+    val openAtLaunchChoices =
+        SharedKey.fileStorage<Map<String, OpenAtLaunch>>(FileDirectory.Documents, "open-at-launch.json", emptyMap())
+
     /** Sessions opened and not closed since, the last opened first, keyed as the pins are. */
     val openSessionKeys = SharedKey.fileStorage<List<String>>(FileDirectory.Documents, "open-sessions.json", emptyList())
 
@@ -136,6 +141,22 @@ object SharedKeys {
 
     /** The saved servers (by `persistenceID`) whose sessions the drawer leaves out while another is in use. */
     val sessionListHiddenServerIDs = SharedKey.appStorage<Set<String>>("session-list-hidden-servers", emptySet())
+
+    /** Settings › Sessions › Start In: where a new session that names no folder starts. */
+    val newSessionStart = SharedKey.appStorage("new-session-start", NewSessionStart.DefaultDirectory)
+}
+
+/** Settings › Sessions › Start In. */
+@Serializable
+enum class NewSessionStart(@StringRes private val titleRes: Int) {
+    /** The folder the server was started in. */
+    @SerialName("default-directory") DefaultDirectory(R.string.core_new_session_start_default_directory_title),
+
+    /** The project with the newest session. */
+    @SerialName("recent-project") RecentProject(R.string.core_new_session_start_recent_project_title),
+    ;
+
+    val title: String get() = localized(titleRes)
 }
 
 /** How the drawer groups the sessions under Pinned and Open. */
@@ -147,6 +168,51 @@ enum class SessionListGrouping(@StringRes private val titleRes: Int) {
     ;
 
     val title: String get() = localized(titleRes)
+}
+
+/**
+ * What the app shows when it opens, or comes back after `HomeFeature.newSessionAfterAway`. Anything
+ * opened on the way in (a notification, a link) wins over every choice.
+ */
+@Serializable
+sealed interface OpenAtLaunch {
+    /** A new session after time away, and on a launch with nothing remembered. */
+    @Serializable @SerialName("newSession")
+    data object NewSession : OpenAtLaunch
+
+    /** The last viewed session, however long the app was away. */
+    @Serializable @SerialName("lastSession")
+    data object LastSession : OpenAtLaunch
+
+    /** The session chosen from its sheet. [unchecked] is what unchecking it, or the session going away, returns to. */
+    @Serializable @SerialName("session")
+    data class Session(val id: String, val unchecked: Base) : OpenAtLaunch
+
+    @Serializable
+    enum class Base {
+        @SerialName("newSession") NewSession,
+        @SerialName("lastSession") LastSession,
+        ;
+
+        val choice: OpenAtLaunch get() = if (this == NewSession) OpenAtLaunch.NewSession else OpenAtLaunch.LastSession
+    }
+
+    val sessionID: String? get() = (this as? Session)?.id
+
+    /** This choice without its session. */
+    val base: Base
+        get() = when (this) {
+            NewSession -> Base.NewSession
+            LastSession -> Base.LastSession
+            is Session -> unchecked
+        }
+
+    companion object {
+        /** What a server opens to until someone chooses. */
+        val defaultBase = Base.LastSession
+
+        fun resolve(serverID: String, choices: Map<String, OpenAtLaunch>): OpenAtLaunch = choices[serverID] ?: defaultBase.choice
+    }
 }
 
 /** ISO-8601 instants, for keys that store dates. */

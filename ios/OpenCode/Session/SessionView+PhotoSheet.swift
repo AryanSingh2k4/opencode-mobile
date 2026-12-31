@@ -117,9 +117,12 @@ extension SessionView {
       matching: store.supportsFileUploads ? .any(of: [.images, .videos]) : .images,
       photoLibrary: .shared()
     )
+#if !APP_STORE
     // PhotoKit waits for a touch on + or the menu (`attachmentMenuOpened`), not the screen.
     .onAppear { plusPhotos.useClient(playgroundPhotoLibrary) }
+#endif
     .onDisappear { plusPhotos.stop() }
+    .onChange(of: store.supportsFileUploads, initial: true) { _, supports in plusPhotos.showsVideos(supports) }
     .onGeometryChange(for: CGSize.self) { $0.size } action: { oldSize, newSize in
       guard photoSheet.isOpening, oldSize != .zero, oldSize != newSize else { return }
       let compactTop = photoSheetCompactTop(composer: attachmentMenuAnchors.composer)
@@ -287,20 +290,28 @@ extension SessionView {
     showsAllPhotos = false
     let library = plusPhotos
     let seeds = allPhotosSeedIDs
-    let images = items.filter { !InlinePhotoSelection.isVideo($0) }
-    let sources: [ComposerImageSource] = images.map { item in
-      // Preselected identifiers have no representation. Load those through
-      // PhotoKit; newly granted picker items must use their transferable so
-      // limited-library access never blocks a user-authorized selection.
-      if let id = item.itemIdentifier, seeds.contains(id), item.supportedContentTypes.isEmpty {
+    // Preselected identifiers have no representation. Load those through
+    // PhotoKit; newly granted picker items must use their transferable so
+    // limited-library access never blocks a user-authorized selection.
+    func seed(_ item: PhotosPickerItem) -> String? {
+      guard let id = item.itemIdentifier, seeds.contains(id), item.supportedContentTypes.isEmpty else { return nil }
+      return id
+    }
+    let isVideo = { (item: PhotosPickerItem) in
+      seed(item).map(library.isVideo) ?? InlinePhotoSelection.isVideo(item)
+    }
+    let sources: [ComposerImageSource] = items.filter { !isVideo($0) }.map { item in
+      if let id = seed(item) {
         return .loader({ await library.imageData(id) }, attachmentID: UUID())
       }
       return .photosPickerItem(item, attachmentID: UUID())
     }
+    let videos: [ComposerFileSource] = items.filter(isVideo).map { item in
+      seed(item).map { library.videoSource($0) } ?? .photosPickerItem(item, id: UUID())
+    }
     closePhotoSheet()
     if !sources.isEmpty { startImageImport(sources) }
-    let videos = items.filter(InlinePhotoSelection.isVideo)
-    if !videos.isEmpty { startFileImport(videos.map { .photosPickerItem($0, id: UUID()) }) }
+    if !videos.isEmpty { startFileImport(videos) }
     allPhotosSelection = []
     allPhotosSeedIDs = []
   }
@@ -628,19 +639,32 @@ extension SessionView {
     photoFocusReturn = nil
     guard store.taskIdentity == screen, scenePhase == .active else { return }
     if attachmentMenu == .menu {
-      _ = raiseMessageKeyboard()
+      _ = raiseMessageKeyboard(screen: screen)
     } else {
       _ = restoreFocusAfterModelList(screen: screen)
     }
   }
 
   /// The message field takes the keyboard back with the menu still up.
-  private func raiseMessageKeyboard() -> Bool {
-    guard let field = scrollEdgeBridge.sendTransition.input, field.window != nil, field.isReachable(ignoringFade: true)
+  private func raiseMessageKeyboard(screen: SessionFeature.State.TaskIdentity? = nil) -> Bool {
+    let target = screen ?? store.taskIdentity
+    guard store.taskIdentity == target, scenePhase == .active, attachmentMenu == .menu,
+          let field = scrollEdgeBridge.sendTransition.input, field.window != nil, field.isReachable(ignoringFade: true)
     else { return false }
+    if let dismissing = MessageFieldFocusHandback.dismissingSheet(above: field) {
+      deferFocusUntilSheetDismissed(dismissing) {
+        _ = raiseMessageKeyboard(screen: target)
+      }
+      return false
+    }
     photoSheetKeepsMenu = true
-    field.becomeFirstResponder()
-    messageFieldFocused = true
+    guard MessageFieldFocusHandback.attempt(field, sessionSheetDismissing: false) == .raised else {
+      photoSheetKeepsMenu = false
+      return false
+    }
+    if !messageFieldFocused {
+      messageFieldFocused = true
+    }
     return true
   }
 
@@ -652,16 +676,28 @@ extension SessionView {
     return recentPeek.isShown
   }
 
-  func captureCameraPhoto(_ data: Data) {
+  func captureCameraPhoto(_ data: Data, in containerFrame: CGRect? = nil) {
     let batchID = UUID()
     let attachmentID = UUID()
     let photoID = "camera-\(attachmentID.uuidString)"
     let flies = !reducedMotion
     let rest = photoSheet.isOpening && photoSheetRestoresFocus ? photoSheetRestingComposer : nil
     let arrival: Animation = flies ? PhotoFlightTunables.rowAnimation : Motion.layout.animation(reduceMotion: reducedMotion)
+    let fallbackWindow: UIWindow? = if containerFrame != nil, scrollEdgeBridge.sendTransition.input?.window == nil {
+      activeSceneWindow()
+    } else {
+      nil
+    }
+    let hostWindow = scrollEdgeBridge.sendTransition.input?.window ?? fallbackWindow
     imageImporter.cancel()
-    if flies {
-      let sourceFrame = plusCamera.captureSourceFrame(fallback: scrollEdgeBridge.composerFrame ?? .zero)
+    if flies, let composer = scrollEdgeBridge.composerFrame, !composer.isEmpty {
+      let sourceFrame: CGRect = if let containerFrame {
+        PlusCameraPresentation.squareCaptureFrame(
+          in: containerFrame.isEmpty ? (hostWindow.map { $0.convert($0.bounds, to: nil) } ?? .zero) : containerFrame
+        )
+      } else {
+        plusCamera.captureSourceFrame(fallback: composer)
+      }
       if sourceFrame != .zero {
         photoFlights.source(
           photoID,
@@ -674,13 +710,21 @@ extension SessionView {
         )
       }
     }
+    if photoSheet.isOpening { closePhotoSheet() }
+    let holdsRow = flies && store.pendingAttachments.isEmpty && store.pendingFiles.isEmpty
+      && photoFlights.reservedAttachments.isEmpty
     withAnimation(arrival) {
-      photoFlights.reserve([attachmentID], batch: batchID)
+      photoFlights.reserve([attachmentID], batch: batchID, holdingRow: holdsRow)
     }
-    closePhotoSheet()
+    photoFlights.revealHeldRow(arrival)
     if flies {
       photoFlights.anchor = scrollEdgeBridge.sendTransition.input
-      photoFlights.launch([(photo: photoID, attachment: attachmentID)], batch: batchID, restingComposer: rest)
+      photoFlights.launch(
+        [(photo: photoID, attachment: attachmentID)],
+        batch: batchID,
+        restingComposer: rest,
+        fallbackWindow: fallbackWindow
+      )
     }
     startImageImport(
       [.loader({ data }, attachmentID: attachmentID)],
@@ -690,15 +734,30 @@ extension SessionView {
     )
   }
 
+  private func activeSceneWindow() -> UIWindow? {
+    let scene = ActiveScene.current
+      ?? UIApplication.shared.connectedScenes
+        .compactMap { $0 as? UIWindowScene }
+        .first { $0.activationState == .foregroundActive }
+    let windows = scene?.windows ?? []
+    return windows.first { $0.isKeyWindow && $0.windowLevel == .normal }
+      ?? windows.first { !$0.isHidden && $0.windowLevel == .normal }
+  }
+
   /// Photos from the library, attached as images. Each flies from its tile
   /// into its thumbnail as the sheet folds away (a cross-fade under Reduce
   /// Motion); its attachment's ID is chosen now so the flight knows it.
+  /// Videos upload their movie and land as file chips, as All Photos's do.
   func addLibraryPhotos(_ ids: [String]) {
     let batchID = UUID()
-    let picks = Array(ids.prefix(AttachmentPickerButton.maxPhotoSelection)).map { (photo: $0, attachment: UUID()) }
+    let library = plusPhotos
+    let all = Array(ids.prefix(AttachmentPickerButton.maxPhotoSelection)).map { (photo: $0, attachment: UUID()) }
+    let imports = library.imports(for: all)
+    let picks = all.filter { !library.isVideo($0.photo) }
     let flies = !reducedMotion && !picks.isEmpty
     let rest = photoSheet.isOpening && photoSheetRestoresFocus ? photoSheetRestingComposer : nil
     let arrival: Animation = flies ? PhotoFlightTunables.rowAnimation : Motion.layout.animation(reduceMotion: reducedMotion)
+    if !imports.videos.isEmpty { startFileImport(imports.videos) }
     guard !picks.isEmpty else {
       if photoSheet.isOpening { closePhotoSheet() }
       return
@@ -731,20 +790,7 @@ extension SessionView {
     // The overlay is above the keyboard: there is no need to wait for the
     // photos to clear it. Start the fold and focus handoff with the flights,
     // rather than interrupting their travel with a delayed keyboard stall.
-    let library = plusPhotos
-    var libraryVideos: [UUID: LibraryPhoto] = [:]
-    for pick in picks {
-      if let photo = library.photos.first(where: { $0.id == pick.photo }), photo.isVideo {
-        libraryVideos[pick.attachment] = photo
-      }
-    }
-    startImageImport(
-      picks.map { pick in .loader({ await library.imageData(pick.photo) }, attachmentID: pick.attachment) },
-      batch: batchID,
-      arrival: arrival,
-      quiet: true,
-      libraryVideos: libraryVideos
-    )
+    startImageImport(imports.images, batch: batchID, arrival: arrival, quiet: true)
   }
 
   func pasteAttachments(_ providers: [NSItemProvider]) {

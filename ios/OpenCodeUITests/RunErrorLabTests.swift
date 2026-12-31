@@ -23,7 +23,7 @@ final class RunErrorLabTests: SessionLabUITestCase {
   }
 
   private func open(_ checkpoint: String, arguments: [String] = []) async throws {
-    try await start(mode: checkpoint, expectsReview: false, sessionTitle: "Session rendering lab", launchArguments: arguments)
+    try await start(mode: checkpoint, launchArguments: arguments)
     XCTAssertTrue(text(containing: "Tighten the drawer").waitForExistence(timeout: 15))
     try await Task.sleep(for: .seconds(2))
   }
@@ -45,13 +45,13 @@ final class RunErrorLabTests: SessionLabUITestCase {
     // Holding the line shows the raw error and every way forward.
     try await markSyncPoint(.now)
     if line.exists {
-      line.press(forDuration: 0.8)
+      holdForMenu(line, duration: 0.8)
       XCTAssertTrue(app.buttons["Copy Error"].waitForExistence(timeout: 5))
       XCTAssertTrue(app.buttons["Edit Last Message"].exists)
       XCTAssertTrue(app.buttons["Switch Model"].exists)
       try await Task.sleep(for: .seconds(1.2))
       shot("content-filter-menu")
-      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+      try withoutSettling { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap() }
     }
     try await Task.sleep(for: .seconds(1.2))
 
@@ -147,7 +147,7 @@ final class RunErrorLabTests: SessionLabUITestCase {
         }
         shot("\(kind.checkpoint)-\(appearance)")
       }
-      try await start(mode: "run-retry", expectsReview: false, sessionTitle: "Session rendering lab", launchArguments: interfaceStyleArguments(appearance))
+      try await start(mode: "run-retry", launchArguments: interfaceStyleArguments(appearance))
       XCTAssertTrue(text(containing: "Rate limit reached · retrying in").waitForExistence(timeout: 15), "The Working line counts down")
       shot("run-retry-\(appearance)")
     }
@@ -212,12 +212,7 @@ final class RunErrorLabTests: SessionLabUITestCase {
   /// draft → Undo.
   func testEditMessagesCompare() async throws {
     let isBefore = ProcessInfo.processInfo.environment["LAB_COMPARE_SIDE"] == "before"
-    try await start(
-      mode: "run-error-stopped",
-      expectsReview: false,
-      sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments("dark")
-    )
+    try await start(mode: "run-error-stopped", launchArguments: interfaceStyleArguments("dark"))
     let firstBubble = text(containing: "Help me improve the session screen")
     let secondBubble = text(containing: "Tighten the drawer")
     let messageField = answerField(named: "Message")
@@ -227,7 +222,7 @@ final class RunErrorLabTests: SessionLabUITestCase {
 
     // 1. Empty composer: hold second user message -> Revert to Here -> text in composer -> Undo.
     try await syncNow()
-    secondBubble.press(forDuration: 0.8)
+    holdForMenu(secondBubble, duration: 0.8)
     XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5))
     XCTAssertFalse(app.buttons["Edit & Resend"].exists)
     XCTAssertFalse(app.buttons["Edit"].exists)
@@ -236,14 +231,14 @@ final class RunErrorLabTests: SessionLabUITestCase {
 
     let revertButton = app.buttons["Revert to Here"]
     if revertButton.exists {
-      tap(revertButton)
+      try withoutSettling { tap(revertButton) }
       try await waitForLab("revert to here staged") { ($0["revert"] as? String) == "msg_re_prompt" }
       let undone = app.descendants(matching: .any)["transcript-undone"]
       XCTAssertTrue(undone.waitForExistence(timeout: 5))
       XCTAssertTrue(text(containing: "Reverted from here").exists)
-      XCTAssertEqual(messageField.value as? String, "Tighten the drawer's settle velocity and run the drawer tests.")
+      try await assertComposerText(messageField, equals: "Tighten the drawer's settle velocity and run the drawer tests.")
     } else {
-      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+      try withoutSettling { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap() }
       try await Task.sleep(for: .milliseconds(1800))
     }
     try await Task.sleep(for: .seconds(1.0))
@@ -267,19 +262,19 @@ final class RunErrorLabTests: SessionLabUITestCase {
     try await Task.sleep(for: .milliseconds(600))
 
     try await syncNow()
-    secondBubble.press(forDuration: 0.8)
+    holdForMenu(secondBubble, duration: 0.8)
     XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5))
     try await Task.sleep(for: .milliseconds(800))
 
     if revertButton.exists {
-      tap(revertButton)
+      try withoutSettling { tap(revertButton) }
       try await waitForLab("revert to here staged with draft") { ($0["revert"] as? String) == "msg_re_prompt" }
-      XCTAssertEqual(
-        messageField.value as? String,
-        "Keep the header pinned.\n\nTighten the drawer's settle velocity and run the drawer tests."
+      try await assertComposerText(
+        messageField,
+        equals: "Keep the header pinned.\n\nTighten the drawer's settle velocity and run the drawer tests."
       )
     } else {
-      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+      try withoutSettling { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap() }
       try await Task.sleep(for: .milliseconds(1800))
     }
     try await Task.sleep(for: .seconds(1.1))
@@ -298,14 +293,23 @@ final class RunErrorLabTests: SessionLabUITestCase {
     try await syncEnd()
   }
 
+  private func assertComposerText(
+    _ field: XCUIElement,
+    equals expected: String,
+    timeout: TimeInterval = 5,
+    file: StaticString = #filePath,
+    line: UInt = #line
+  ) async throws {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline, (field.value as? String) != expected {
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    XCTAssertEqual(field.value as? String, expected, file: file, line: line)
+  }
+
   /// Moment clip for Revert to Here → draft → Undo (`scripts/record-moment.sh RunErrorLabTests/testRevertToHereAndUndoMoment`).
   func testRevertToHereAndUndoMoment() async throws {
-    try await start(
-      mode: "run-error-stopped",
-      expectsReview: false,
-      sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments("dark")
-    )
+    try await start(mode: "run-error-stopped", launchArguments: interfaceStyleArguments("dark"))
     let firstBubble = text(containing: "Help me improve the session screen")
     let secondBubble = text(containing: "Tighten the drawer")
     let messageField = answerField(named: "Message")
@@ -314,18 +318,18 @@ final class RunErrorLabTests: SessionLabUITestCase {
     try await Task.sleep(for: .seconds(1.0))
     try await syncNow()
 
-    secondBubble.press(forDuration: 0.8)
+    holdForMenu(secondBubble, duration: 0.8)
     let revertToHere = app.buttons["Revert to Here"]
     XCTAssertTrue(revertToHere.waitForExistence(timeout: 5))
     XCTAssertFalse(app.buttons["Edit & Resend"].exists)
     XCTAssertFalse(app.buttons["Edit"].exists)
     try await Task.sleep(for: .milliseconds(700))
 
-    tap(revertToHere)
+    try withoutSettling { tap(revertToHere) }
     try await waitForLab("revert to here staged") { ($0["revert"] as? String) == "msg_re_prompt" }
     let undone = app.descendants(matching: .any)["transcript-undone"]
     XCTAssertTrue(undone.waitForExistence(timeout: 5))
-    XCTAssertEqual(messageField.value as? String, "Tighten the drawer's settle velocity and run the drawer tests.")
+    try await assertComposerText(messageField, equals: "Tighten the drawer's settle velocity and run the drawer tests.")
     try await Task.sleep(for: .seconds(1.0))
 
     let undoButton = app.buttons["undone-redo"]
@@ -340,15 +344,15 @@ final class RunErrorLabTests: SessionLabUITestCase {
     messageField.typeText("Keep the header pinned.")
     try await Task.sleep(for: .milliseconds(500))
 
-    secondBubble.press(forDuration: 0.8)
+    holdForMenu(secondBubble, duration: 0.8)
     XCTAssertTrue(revertToHere.waitForExistence(timeout: 5))
     try await Task.sleep(for: .milliseconds(700))
 
-    tap(revertToHere)
+    try withoutSettling { tap(revertToHere) }
     try await waitForLab("revert to here staged with draft") { ($0["revert"] as? String) == "msg_re_prompt" }
-    XCTAssertEqual(
-      messageField.value as? String,
-      "Keep the header pinned.\n\nTighten the drawer's settle velocity and run the drawer tests."
+    try await assertComposerText(
+      messageField,
+      equals: "Keep the header pinned.\n\nTighten the drawer's settle velocity and run the drawer tests."
     )
     try await Task.sleep(for: .seconds(1.0))
 

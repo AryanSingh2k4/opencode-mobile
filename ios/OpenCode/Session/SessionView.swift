@@ -27,6 +27,8 @@ struct SessionView: View {
   var onBack: (() -> Void)?
   /// A pushed subagent shows the call its root owns (and follows to here).
   var hostedCall: StoreOf<VoiceFeature>?
+  /// Set on the root session with Quick Session Opening.
+  var opening: SessionOpening?
   @Environment(\.scenePhase) var scenePhase
   @Environment(\.accessibilityReduceMotion) var reducedMotion
   @Environment(\.accessibilityReduceTransparency) var reduceTransparency
@@ -34,10 +36,14 @@ struct SessionView: View {
   @Environment(\.colorSchemeContrast) var colorSchemeContrast
   @Environment(\.dynamicTypeSize) var dynamicTypeSize
   @Environment(\.isTuningPlayground) var isTuningPlayground
+#if !APP_STORE
   @Environment(\.playgroundPhotoLibrary) var playgroundPhotoLibrary
+#endif
   /// The secondary mic, which moves between the composer's leading and trailing groups.
   @Namespace var composerMicNamespace
+#if !APP_STORE
   @Environment(\.composerPlaygroundBridge) var composerPlaygroundBridge
+#endif
   @Environment(\.raiseToEar) private var raiseToEar
   @Environment(\.floatingCallCenter) var floatingCallCenter
 #if DEBUG
@@ -55,10 +61,12 @@ struct SessionView: View {
   @State var attachmentError: String?
   @ScaledMetric(relativeTo: .subheadline) var locationFooterHeight = SharedLocationCard.defaultCompactFooterHeight
   @State var showsQueuedMessages = false
-  @State var showsBackgroundWork = false
+  /// The capsule above the composer whose panel is open.
+  @State var openCapsule: CapsuleID?
   /// The queued-messages sheet zooms out of the pill that opens it.
   @Namespace var queuedMessagesZoom
   @State var imageImporter = ComposerImageImporter()
+  @State var mediaHost = SessionMediaHost()
   @State var fileImporter = ComposerFileImporter()
   @State var showsFileImporter = false
   @State var showsAllPhotos = false
@@ -67,6 +75,8 @@ struct SessionView: View {
   @State var isImageDropTargeted = false
   @State var largeUpload: LargeUpload?
   @State var messageFieldFocused = false
+  /// The quote whose comment editor currently replaces the composer.
+  @State var commentingQuoteID: String?
   /// The last `composerFocusRequest` acted on, and on which screen.
   @State private var handledFocusRequest: ComposerFocusRequest?
   /// Counts the proximity sensor covered: each restarts the warm window.
@@ -109,11 +119,21 @@ struct SessionView: View {
     }
     nonmutating set {
       let recording = store.isPreparingDictation || store.isDictating || store.dictationHold != nil
+      if opening != nil, !recording, newValue == false, leavingDictationHold == nil { return restDictationRetention() }
       dictationRetention.syncIdentity(store.taskIdentity, activeHold: store.dictationHold, recording: recording)
       dictationRetention.settledRecording = newValue
     }
   }
+  /// At rest it reads the same for every session, so one in another's place has nothing to change and draws nothing again.
+  func restDictationRetention() {
+    if dictationRetention != DictationHoldRetention() { dictationRetention = DictationHoldRetention() }
+  }
+  func syncDictationRetention(recording: Bool) {
+    if opening != nil, !recording { return restDictationRetention() }
+    dictationRetention.syncIdentity(store.taskIdentity, activeHold: store.dictationHold, recording: recording)
+  }
   @State var dictationCapsuleGeometry = ComposerMeasuredGeometry()
+  @State var composerLineGrowth = ComposerLineGrowthState()
   @State var dictationHoldVisuals = DictationHoldVisuals()
   /// The composer's controls as a press began, kept until its recording
   /// ends so the mic under the finger never changes view.
@@ -181,7 +201,8 @@ struct SessionView: View {
     onConnectionAction: @escaping (ServerConnectionNotice.Action) -> Void = { _ in },
     sidebarShown: Bool? = nil,
     onBack: (() -> Void)? = nil,
-    hostedCall: StoreOf<VoiceFeature>? = nil
+    hostedCall: StoreOf<VoiceFeature>? = nil,
+    opening: SessionOpening? = nil
   ) {
     self.store = store
     self.onOpenSessions = onOpenSessions
@@ -192,6 +213,7 @@ struct SessionView: View {
     self.sidebarShown = sidebarShown
     self.onBack = onBack
     self.hostedCall = hostedCall
+    self.opening = opening
     LabMarks.markOnce("session_view_init", sessionID: store.session?.id)
   }
 
@@ -264,16 +286,6 @@ struct SessionView: View {
   /// A pushed subagent's way back to its parent, where the drawer button is
   /// on the root session: the same glass circle.
 
-  /// The transcript's identity: the session on screen, as ever, except that
-  /// a draft's transcript carries on into the session it became. Drafts
-  /// (and that session) are told apart by their visit (`navigationID`),
-  /// so one draft's transcript never carries into the next.
-  var transcriptIdentity: TranscriptIdentity {
-    let continues = store.session != nil && store.session?.id == store.draftBecameSessionID
-    guard store.session == nil || continues else { return TranscriptIdentity(visit: 0, sessionID: store.session?.id) }
-    return TranscriptIdentity(visit: store.navigationID, sessionID: nil)
-  }
-
   private var sessionContent: some View {
     Group {
       if let message = store.errorMessage {
@@ -304,9 +316,9 @@ struct SessionView: View {
           top: resolvedHeader.transcriptTop,
           holdsWorking: listContext.connection != nil
         )
-          // A draft's transcript carries on into the session it became, so
-          // the first send's bubble and Working never remount mid-flight.
-          .id(transcriptIdentity)
+          // Keep the UIKit list controller mounted across session switches:
+          // `TranscriptListViewController.update` resets state in place when
+          // `transcriptIdentity` changes, reusing the collection view and cell pool.
           // Under the model list or its stack and menu the transcript is
           // behind glass. Its UIKit list would otherwise answer VoiceOver's
           // touches (and XCUITest's hit tests) through the SwiftUI over it.
@@ -479,6 +491,7 @@ struct SessionView: View {
       .animation(composerColumnAnimation(opening: hasComposerPills), value: hasComposerPills)
       .animation(composerColumnAnimation(opening: listContext.connection != nil), value: listContext.connection != nil)
       .animation(composerColumnAnimation(opening: store.settledRequestLoadError != nil), value: store.settledRequestLoadError != nil)
+      .modifier(ComposerLineGrowthModifier(state: composerLineGrowth))
       .onGeometryChange(for: CGFloat.self, of: \.size.height) { height in
         scrollEdgeBridge.composerHeight = height
         requestPanelMeasures.inputs.composer = height
@@ -516,11 +529,14 @@ struct SessionView: View {
     #if DEBUG
     .overlay(alignment: .topLeading) { debugGlassTraceOverlay }
     #endif
-    .backgroundWork(store: store, isPresented: $showsBackgroundWork, isCovered: composerPanelCovers, transcript: scrollEdgeBridge) {
+    .capsuleLayer(store: store, open: $openCapsule, isCovered: composerPanelCovers, transcript: scrollEdgeBridge, opening: opening) {
       modelListFocusRestore.cancel()
       endTextFocus()
       // The capsule draws above the menu's dismiss area: tapping it closes the menu.
       if attachmentMenu != .closed { closeAttachmentMenu() }
+    }
+    .sheet(item: $store.scope(\.shellOutput, action: \.shellOutput)) { shellStore in
+      ShellOutputView(store: shellStore)
     }
     .environment(\.agentActivityScope, "\(store.server.persistenceID)|\(store.session?.id ?? "draft")")
     .environment(\.dotScopeCovered, store.isCovered)
@@ -644,14 +660,14 @@ struct SessionView: View {
       get: { store.locationError != nil },
       set: { if !$0 { store.send(.locationErrorDismissed) } }
     )) {
-      if store.locationError == LocationClientError.denied.localizedDescription {
+      if store.locationError == .denied {
         Button("Open Settings") {
           store.send(.locationSettingsTapped)
         }
       }
       Button("OK", role: .cancel) { store.send(.locationErrorDismissed) }
     } message: {
-      Text(store.locationError ?? "")
+      Text(store.locationError?.localizedDescription ?? "")
     }
     .alert("Couldn’t Add Image", isPresented: Binding(
       get: { attachmentError != nil },
@@ -678,43 +694,94 @@ struct SessionView: View {
     } message: { upload in
       Text(upload.message)
     }
+    .modifier(InlineMediaSaveAlertModifier(controller: mediaHost.inlineVideoPlayer))
+  }
+
+  private func viewerFileContext() -> (home: String?, fallbacks: [String]) {
+    (
+      AgentFileReference.inferredHome(from: [store.session?.directory, listContext.defaultDirectory] + store.projects.map(\.directory)),
+      AgentFileLookup.transcriptCandidates(from: store.items, directory: store.session?.directory)
+    )
+  }
+
+  private func stampFileContext(in preview: inout TranscriptImagePreview, home: String?, fallbacks: [String]) {
+    for index in preview.pages.indices where preview.pages[index].file != nil {
+      preview.pages[index].file?.serverHome = home
+      preview.pages[index].file?.fallbackPaths = fallbacks
+      preview.pages[index].detail = preview.pages[index].file?.locationLabel
+    }
   }
 
   private func presentViewer(_ opening: TranscriptImagePreview) {
-    let media = SessionVisualMedia(items: store.items, server: store.server, directory: store.session?.directory)
-    let preview: TranscriptImagePreview = if let file = opening.pages.first(where: { $0.id == opening.id })?.file {
-      media.preview(file: file) ?? opening
+    let context = viewerFileContext()
+    var seeded = opening
+    stampFileContext(in: &seeded, home: context.home, fallbacks: context.fallbacks)
+    let openingFile = seeded.pages.first(where: { $0.id == seeded.id })?.file
+    let media = SessionVisualMedia(items: store.items, server: store.server, directory: store.session?.directory, serverHome: context.home, fallbackPaths: context.fallbacks)
+    var preview: TranscriptImagePreview = if let openingFile {
+      media.preview(file: openingFile) ?? seeded
     } else {
-      media.preview(opening: opening)
+      media.preview(opening: seeded)
     }
+    mediaHost.attachBorrowedPlayback(
+      for: openingFile?.reference,
+      server: store.server,
+      directory: store.session?.directory,
+      into: &preview
+    )
+    presentPreparedViewer(preview, sessionMedia: media)
+  }
+
+  private func presentPreparedViewer(_ preview: TranscriptImagePreview, sessionMedia: SessionVisualMedia? = nil) {
     let add = drawingHandler()
-    let viewer = Store(initialState: FullscreenViewerFeature.State(preview: preview, allowsDrawing: add != nil)) {
-      FullscreenViewerFeature(addDrawing: add, sessionMedia: media)
+    let host = mediaHost
+    let reduces = reducedMotion
+    host.setRestoreHandler { [weak host] restored in
+      guard let host else { return }
+      let restoredStore = Store(initialState: FullscreenViewerFeature.State(preview: restored, allowsDrawing: add != nil)) {
+        FullscreenViewerFeature(addDrawing: add, sessionMedia: sessionMedia) { [weak host] pageID, stillSelected in
+          host?.returnBorrowed(pageID: pageID, stillSelected: stillSelected)
+        }
+      }
+      FullscreenViewer.present(restoredStore, reducesMotion: reduces, pictureInPicture: host.pictureInPicture)
     }
-    FullscreenViewer.present(viewer, reducesMotion: reducedMotion)
+    let viewer = Store(initialState: FullscreenViewerFeature.State(preview: preview, allowsDrawing: add != nil)) {
+      FullscreenViewerFeature(addDrawing: add, sessionMedia: sessionMedia) { pageID, stillSelected in
+        host.returnBorrowed(pageID: pageID, stillSelected: stillSelected)
+      }
+    }
+    FullscreenViewer.present(viewer, reducesMotion: reduces, pictureInPicture: host.pictureInPicture)
   }
 
   /// Session Media's gallery: the session's images, video and audio as the
   /// shared viewer's pages, from the one tapped.
   private func presentSessionMedia(_ items: [SessionMediaItem], startID: String) {
-    guard let preview = SessionMediaGalleryPlan.preview(
+    guard var preview = SessionMediaGalleryPlan.preview(
       items: items, startID: startID, server: store.server, directory: store.session?.directory
     ) else { return }
-    let add = drawingHandler()
-    let viewer = Store(initialState: FullscreenViewerFeature.State(preview: preview, allowsDrawing: add != nil)) {
-      FullscreenViewerFeature(addDrawing: add)
+    if preview.pages.contains(where: { $0.file != nil }) {
+      let context = viewerFileContext()
+      stampFileContext(in: &preview, home: context.home, fallbacks: context.fallbacks)
     }
-    FullscreenViewer.present(viewer, reducesMotion: reducedMotion)
+    let openingFile = preview.pages.first(where: { $0.id == preview.id })?.file
+    mediaHost.attachBorrowedPlayback(
+      for: openingFile?.reference,
+      server: store.server,
+      directory: store.session?.directory,
+      into: &preview
+    )
+    presentPreparedViewer(preview)
   }
 }
 
 extension FullscreenViewer {
   static func present(_ store: StoreOf<FullscreenViewerFeature>, reducesMotion: Bool,
+                      pictureInPicture: MediaPiPSession? = nil,
                       flightAccessories: (@MainActor (String) -> [MediaFlightAccessory])? = nil,
                       onDismiss: (() -> Void)? = nil) {
     MediaPresenter.present(sourceID: store.selectedID, isMedia: store.selectedPage?.file?.reference.kind.isMedia ?? true,
                            reducesMotion: reducesMotion, flightAccessories: flightAccessories, onDismiss: onDismiss) {
-      FullscreenViewer(store: store, viewer: $0)
+      FullscreenViewer(store: store, viewer: $0, pictureInPicture: pictureInPicture)
     }
   }
 }

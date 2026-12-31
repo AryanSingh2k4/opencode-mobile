@@ -181,6 +181,9 @@ struct VoiceFeature {
     /// pick still waiting for the next send. Kept out of `target` so picking
     /// one isn't a move.
     var pendingModel: OpenCodeModelRef?
+    /// The agent it applies first, the same way: the screen's waiting pick,
+    /// nil with Agent Selection off.
+    var pendingAgent: String?
     /// The route locked in when the call starts: its engine and provider are
     /// what the call runs on.
     var activeRoute: VoiceRoute = .phoneKey(.gptLive)
@@ -322,20 +325,6 @@ struct VoiceFeature {
       }
       return summary
     }
-    var instructionsContext: VoiceInstructions.Context {
-      VoiceInstructions.Context(
-        sessionTitle: sessionTitle,
-        directoryName: directoryName,
-        recentMessages: [],
-        previousTail: previousCallTail,
-        previousEndedAt: previousEndedAt,
-        isNewSession: isOnDraft,
-        managesSessions: usesDelegator || usesSessionDelegator,
-        viewing: viewing,
-        userSeesScreen: screenVisibility.userSeesScreen,
-        memory: callMemory
-      )
-    }
     var isWorking: Bool { !pendingWork.isEmpty || !delegatorWork.isEmpty || sessionDelegator.hasActiveTurns }
     var hasAdmittedWork: Bool { pendingWork.contains { $0.promptID != nil && isHere($0) } }
     /// Prompts the target admitted for this call and has not answered yet:
@@ -408,8 +397,9 @@ struct VoiceFeature {
       moveReason = reason
       adoptedDraftSessionID = nil
       draftSessionID = nil
-      // Another session's screen has its own page, if any.
+      // Another session's screen has its own page and agent pick, if any.
       viewing = nil
+      pendingAgent = nil
       targetNeedsInput = false
       if let key = transcriptKey {
         // The next call there picks up from here.
@@ -518,7 +508,7 @@ struct VoiceFeature {
       case .endingAfterGoodbye: "Ending…"
       case .ended: "Ended"
       case .dropped: "Call ended"
-      case let .failed(message): message
+      case let .failed(message): VoiceCallUserMessage.statusBarMessage(for: message)
       }
     }
   }
@@ -636,6 +626,11 @@ struct VoiceFeature {
       case pendingModelApplied(sessionID: String, OpenCodeModelRef)
       /// The session's model is picked but not set: it waits for the next send.
       case pickWaiting(sessionID: String, OpenCodeModelRef)
+      /// A request applied the screen's waiting agent (`pendingAgent`).
+      case agentApplied(sessionID: String, String)
+      /// A session the delegator created couldn't take the draft's agent: it
+      /// waits there for the next send.
+      case agentWaiting(sessionID: String, String)
       case ended
     }
   }
@@ -881,7 +876,7 @@ struct VoiceFeature {
         return .send(.start)
 
       case let .callEvent(.serviceError(message)):
-        return finish(&state, phase: .failed(message))
+        return finish(&state, phase: .failed(VoiceCallUserMessage.sanitizeDisplayMessage(message, didConnect: true)))
 
       case let .callEnded(errorMessage):
         guard !state.phase.isTerminal else { return .none }
@@ -967,7 +962,7 @@ struct VoiceFeature {
         return .send(.delegate(.setPinned(session, pinned)))
 
       case .delegatorRequestedEnd:
-        state.endsAfterDelegation = true
+        if !state.phase.isTerminal { state.endsAfterDelegation = true }
         return .none
 
       case let .appVisibilityChanged(visible):
@@ -1020,7 +1015,7 @@ struct VoiceFeature {
           // What it read counts as told only now its answer is spoken (never
           // when `interrupted`), and results held for it go out after it.
           let watchEffects = state.replyWatch.step(.sent(prompts))
-            + state.replyWatch.step(.delegatorFinished(requestID: callID, spoken: outcome.interrupted == nil ? (isVerify ? "VERIFIED" : outcome.reply) : nil))
+            + state.replyWatch.step(.delegatorFinished(requestID: callID, spoken: outcome.interrupted == nil ? (isVerify && !VoiceActionClaim.correctsVoice(outcome.reply) ? "" : outcome.reply) : nil))
           var ending: Effect<Action> = .none
           if state.endsAfterDelegation, state.phase == .live {
             // Like Realtime's end_voice_session: end once the goodbye has
@@ -1038,6 +1033,7 @@ struct VoiceFeature {
             ending
           )
         case let .failure(error):
+          if state.delegatorWork.isEmpty { state.endsAfterDelegation = false }
           return answerThenRelease(
             callID: callID,
             output: isVerify ? "" : VoiceHandoff.failure(error.message),
@@ -1160,6 +1156,7 @@ struct VoiceFeature {
       state.tail.release(capture)
     }
     state.persistTranscript(endedAt: now)
+    state.endsAfterDelegation = false
     state.isAssistantSpeaking = false
     state.isReconnecting = false
     state.isAudioInterrupted = false

@@ -74,13 +74,14 @@ extension HomeFeature {
       )
       var signals: [String: InAppNoticeSignal.Session] = [:]
       signals.reserveCapacity(sessions.count)
-      for session in sessions where session.parentID == nil && !status.isMuted(session.id) {
+      for session in sessions where session.parentID == nil && !session.isArchived && !status.isMuted(session.id) {
         let indicator = status.indicator(for: session)
         signals[session.id] = .init(
           title: session.title,
           needsInput: indicator == .attention,
-          unread: indicator == .unread,
-          idle: session.idleMilliseconds
+          unread: indicator.isUnreadLike,
+          idle: session.idleMilliseconds,
+          suppressedUnread: indicator == .running && status.isUnread(session)
         )
       }
       return InAppNoticeSignal(isLive: true, sessions: signals)
@@ -89,7 +90,12 @@ extension HomeFeature {
 
   /// Home's live state as In-App Notices reads it; nothing while it's off.
   func noticeInput(_ state: State) -> InAppNoticeInput {
-    let mode = noticeMode(state)
+    var copy = state
+    return noticeInput(&copy)
+  }
+
+  func noticeInput(_ state: inout State) -> InAppNoticeInput {
+    let mode = noticeMode(&state)
     guard mode != .off else { return .off }
     let isLive = state.isConnected && state.hasConnected && state.snapshotLoaded && state.noticeReadiness == .settled
     guard isLive else {
@@ -104,7 +110,7 @@ extension HomeFeature {
       isLive: true,
       server: state.server,
       sessions: state.sessions,
-      activeSessionIDs: state.activeSessionIDs,
+      activeSessionIDs: state.workingSessionIDs,
       parents: state.parentSources,
       attentionSessionIDs: state.attentionSessionIDs,
       sessionReadDates: state.sessionReadDates,
@@ -114,12 +120,21 @@ extension HomeFeature {
   }
 
   /// Off wherever the drawer button can't show the label.
-  func noticeMode(_ state: State) -> InAppNoticeMode {
+  func noticeMode(_ state: inout State) -> InAppNoticeMode {
     inAppNoticeSettings.mode().effective(showsDrawerLabel: state.showsDrawerLabel)
   }
 
   /// Most a session's events are remembered for, so repeats stay quiet.
   static let noticedEventLimit = 200
+
+  /// Re-evaluates deferred Done notices once an in-flight running-jobs
+  /// baseline read resolves (including empty or failed responses).
+  func flushDeferredDoneNotices(_ state: inout State) -> Effect<Action> {
+    guard !state.pendingDoneNoticeIdle.isEmpty else { return .none }
+    let input = noticeInput(&state)
+    guard input.isLive else { return .none }
+    return inAppNoticeSignalChanged(from: input, to: input, state: &state)
+  }
 
   func inAppNoticeSignalChanged(from oldInput: InAppNoticeInput, to newInput: InAppNoticeInput, state: inout State) -> Effect<Action> {
     let mode = newInput.mode
@@ -143,10 +158,62 @@ extension HomeFeature {
       }
     }
 
+    var candidates = InAppNoticeSignal.events(from: old, to: new)
+    if mode == .off || !new.isLive {
+      if !state.pendingDoneNoticeIdle.isEmpty { state.pendingDoneNoticeIdle = [:] }
+    } else if old.isLive {
+      // Remember a newer idle watermark suppressed by ongoing background work
+      // so the Done notice still fires once the last job ends if still unread.
+      for (id, session) in new.sessions where session.suppressedUnread {
+        guard let before = old.sessions[id],
+              let idle = session.idle,
+              before.idle.map({ idle > $0 }) ?? true
+        else { continue }
+        state.pendingDoneNoticeIdle[id] = idle
+      }
+      // Hold Done candidates while a running-jobs baseline read is in flight
+      // so a job that started before reconnect cannot be announced as Done
+      // (and deduplicated) before hydration finishes.
+      let hasDoneCandidate = candidates.contains { $0.event.kind == .done }
+      let deferForJobsSync = (hasDoneCandidate || !state.pendingDoneNoticeIdle.isEmpty)
+        && state.jobsRefreshGate.markDeferredDoneIfSyncing()
+      if deferForJobsSync {
+        candidates.removeAll { candidate in
+          guard candidate.event.kind == .done else { return false }
+          if let idle = new.sessions[candidate.event.sessionID]?.idle {
+            state.pendingDoneNoticeIdle[candidate.event.sessionID] = idle
+          }
+          return true
+        }
+        for (id, pendingIdle) in state.pendingDoneNoticeIdle {
+          guard let session = new.sessions[id],
+                session.suppressedUnread || session.needsInput || (session.unread && session.idle == pendingIdle)
+          else {
+            state.pendingDoneNoticeIdle[id] = nil
+            continue
+          }
+        }
+      } else if !state.pendingDoneNoticeIdle.isEmpty {
+        let existingKeys = Set(candidates.map(\.key))
+        for (id, pendingIdle) in state.pendingDoneNoticeIdle.sorted(by: { $0.key < $1.key }) {
+          guard let session = new.sessions[id] else {
+            state.pendingDoneNoticeIdle[id] = nil
+            continue
+          }
+          if session.suppressedUnread || session.needsInput { continue }
+          state.pendingDoneNoticeIdle[id] = nil
+          let key = "done|\(id)|\(pendingIdle)"
+          if session.unread, session.idle == pendingIdle, !existingKeys.contains(key) {
+            candidates.append((.init(sessionID: id, title: session.title, kind: .done), key))
+          }
+        }
+      }
+    }
+
     let openIDs = state.openSessionIDs
     let canShow = state.canShowInAppNotice
     var fresh: [InAppNotice.Event] = []
-    for (event, key) in InAppNoticeSignal.events(from: old, to: new) where !state.noticedEvents.contains(key) {
+    for (event, key) in candidates where !state.noticedEvents.contains(key) {
       // Passed over now (the drawer open, the session on screen) is passed
       // over for good: it never turns up late.
       state.noticedEvents.append(key)

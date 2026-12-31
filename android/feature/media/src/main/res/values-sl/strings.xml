@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">Pokaži predogled</string>
     <string name="media_file_show_source_description">Pokaži izvorno kodo</string>
+    <string name="media_file_markdown_too_large">Prikazana je izvorna koda – ta datoteka je prevelika ali preveč zapletena za predogled</string>
     <string name="media_file_unwrap_lines_description">Ne prelomi vrstic</string>
     <string name="media_file_wrap_lines_description">Prelomi vrstice</string>
     <string name="media_file_start_pip_description">Zaženi sliko v sliki</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">Prenos za deljenje</string>
     <string name="media_file_confirm_large_message">Datoteka je velika %1$s. Jo prenesem za ogled v tej napravi?</string>
     <string name="media_file_download">Prenesi</string>
+    <string name="media_file_save_to_downloads">Shrani v prenose</string>
+    <string name="media_file_saved_to_downloads">Shranjeno v prenose</string>
+    <string name="media_file_save_failed">Datoteke ni bilo mogoče shraniti v prenose.</string>
     <string name="media_file_open_in_another_app">Odpri v drugi aplikaciji</string>
     <string name="media_file_no_app_message">Nobena aplikacija v tej napravi ne more odpreti te datoteke. Z deljenjem jo lahko shraniš ali pošlješ drugam.</string>
     <string name="media_file_pdf_page_description">Stran %1$d od %2$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">Strežnik je poslal nepričakovan odziv.</string>
     <string name="media_file_error_over_limit">Datoteka presega omejitev velikosti za prenos.</string>
     <string name="media_file_error_size_unknown">Strežnik ni sporočil velikosti priloge.</string>
+    <string name="media_file_error_cancelled">Prenos je bil preklican.</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">Prenosi</string>
     <string name="media_file_downloading">Prenos…</string>
     <string name="media_file_downloading_size">Prenos %1$s</string>
     <string name="media_file_downloading_progress">Prenos %1$s od %2$s</string>
@@ -105,6 +111,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">Odpri %1$s</string>
+    <string name="media_inline_audio_error">Zvoka ni bilo mogoče predvajati</string>
+    <string name="media_inline_audio_format">Zvok</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">Nazaj na sejo</string>

@@ -22,6 +22,12 @@
     <string name="drawer_new_session">Ný seta</string>
     <string name="drawer_start_voice_call_description">Hefja símtal</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Setur</string>
+    <string name="drawer_shortcut_search">Leita að setum</string>
+    <string name="drawer_shortcut_previous">Fyrri seta</string>
+    <string name="drawer_shortcut_next">Næsta seta</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Í skjalasafni</string>
     <string name="drawer_archived_search_placeholder">Leita í skjalasafni</string>
@@ -38,7 +44,6 @@
     <string name="drawer_mark_as_unread">Merkja sem ólesna</string>
     <string name="drawer_mute">Þagga</string>
     <string name="drawer_unmute">Hætta að þagga</string>
-    <string name="drawer_hide">Fela</string>
     <string name="drawer_unhide">Hætta að fela</string>
     <string name="drawer_move_up">Færa upp</string>
     <string name="drawer_move_down">Færa niður</string>
@@ -142,6 +147,7 @@
         <item quantity="one">Ekki tókst að eyða %1$d setu</item>
         <item quantity="other">Ekki tókst að eyða %1$d setum</item>
     </plurals>
+    <string name="drawer_rename_session_error">Ekki tókst að endurnefna „%1$s“</string>
     <string name="drawer_archive_error">Ekki tókst að setja „%1$s“ í skjalasafn</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">Ekki tókst að setja %1$d setu í skjalasafn</item>

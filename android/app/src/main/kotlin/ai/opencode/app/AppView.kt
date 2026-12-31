@@ -1,6 +1,8 @@
 package ai.opencode.app
 
 import ai.opencode.core.R as CoreR
+import ai.opencode.core.ui.OpenCodeTextFieldDefaults
+import ai.opencode.feature.settings.R as SettingsR
 import ai.opencode.core.ui.OpenCodeErrorText
 import ai.opencode.core.ui.OpenCodeShape
 import ai.opencode.core.ui.OpenCodeSheetHandle
@@ -30,6 +32,8 @@ import ai.opencode.core.ui.OpenCodeSecondaryButton
 import ai.opencode.core.ui.OpenCodeTextStyles
 import ai.opencode.core.ui.OpenCodeTheme
 import ai.opencode.core.ui.SFSymbol
+import ai.opencode.feature.settings.connection.ConnectionDiagnosisContent
+import ai.opencode.server.ConnectionDiagnosis
 import ai.opencode.core.ui.ThisDevice
 import ai.opencode.core.ui.accessibilityFocusRequest
 import ai.opencode.core.ui.accessibilityFocusTarget
@@ -126,6 +130,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -370,28 +375,18 @@ private val COLUMN_WIDTH = 520.dp
 private fun PairingActionsButtons(store: StoreOf<AppFeature.State, AppFeature.Action>) {
     val progress by store.observe { it.connectionProgressLabel }
     val colors = OpenCodeTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PairingActionButton(
-            onClick = { store.send(AppFeature.Action.AddServerTapped) },
-            container = OpenCodeSurfaces.neutralFill,
-            content = colors.text,
-            border = OpenCodeSurfaces.border,
-        ) { Text(stringResource(R.string.app_connection_enter_manually), style = PairingActionLabel, textAlign = TextAlign.Center) }
-        PairingActionButton(
-            onClick = { store.send(AppFeature.Action.ScanPairingCodeTapped) },
-            enabled = progress == null,
-            container = colors.text,
-            content = colors.canvas,
-        ) {
-            if (progress != null) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.canvas)
-                Spacer(Modifier.width(10.dp))
-                Text(progress!!, style = PairingActionLabel)
-            } else {
-                OpenCodeIcon(SFSymbol.QrcodeViewfinder, contentDescription = null, size = 18.dp)
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.app_connection_scan_pairing_code), style = PairingActionLabel, textAlign = TextAlign.Center)
-            }
+    PairingActionButton(
+        onClick = { store.send(AppFeature.Action.AddServerFlowTapped) },
+        enabled = progress == null,
+        container = colors.text,
+        content = colors.canvas,
+    ) {
+        if (progress != null) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.canvas)
+            Spacer(Modifier.width(10.dp))
+            Text(progress!!, style = PairingActionLabel)
+        } else {
+            Text(stringResource(SettingsR.string.settings_servers_add_server), style = PairingActionLabel, textAlign = TextAlign.Center)
         }
     }
 }
@@ -564,8 +559,14 @@ private fun ConnectionErrorCard(store: StoreOf<AppFeature.State, AppFeature.Acti
     val phase by store.observe { it.errorPhase }
     val context by store.observe { it.errorContext }
     val needsLocalNetwork by store.observe { it.errorNeedsLocalNetwork }
+    val diagnosis by store.observe { it.errorDiagnosis }
+    val isDiagnosing by store.observe { it.isDiagnosingConnection }
     var didCopy by remember(message) { mutableStateOf(false) }
-    val title = errorTitle(phase, context)
+    val title = diagnosis?.headline ?: errorTitle(phase, context)
+    val isReachable = diagnosis?.cause == ConnectionDiagnosis.Cause.serverReachableNow
+    val titleColor = if (isReachable) OpenCodeTheme.colors.text else OpenCodeTheme.colors.warning
+    // Once per attempt (the card is keyed by it in the connection view).
+    LaunchedEffect(context?.attempt) { store.send(AppFeature.Action.ConnectionDiagnosisRequested) }
     val secondary = OpenCodeTheme.colors.secondaryText
     val readsOut = Modifier.semantics { if (announces) liveRegion = LiveRegionMode.Polite }
     Surface(
@@ -580,8 +581,25 @@ private fun ConnectionErrorCard(store: StoreOf<AppFeature.State, AppFeature.Acti
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.semantics(mergeDescendants = true) { heading() }.then(readsOut),
             ) {
-                OpenCodeIcon(SFSymbol.ExclamationmarkTriangleFill, contentDescription = null, tint = OpenCodeTheme.colors.warning, size = 20.dp)
-                Text(title, style = OpenCodeTextStyles.headline, color = OpenCodeTheme.colors.warning)
+                OpenCodeIcon(
+                    if (isReachable) SFSymbol.CheckmarkCircleFill else SFSymbol.ExclamationmarkTriangleFill,
+                    contentDescription = null,
+                    tint = titleColor,
+                    size = 20.dp,
+                )
+                Text(title, style = OpenCodeTextStyles.headline, color = titleColor)
+            }
+            diagnosis?.let {
+                ConnectionDiagnosisContent(
+                    diagnosis = it,
+                    isDiagnosing = isDiagnosing,
+                    // In the server form, Edit Server is the screen already open.
+                    offersFix = announces || it.action != ConnectionDiagnosis.Action.editServer,
+                    onFix = { action -> store.send(AppFeature.Action.ConnectionFixTapped(action)) },
+                )
+            }
+            if (diagnosis != null) {
+                Text(stringResource(R.string.app_error_technical_details), style = OpenCodeTextStyles.footnote, color = secondary, modifier = Modifier.semantics { heading() })
             }
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -710,6 +728,7 @@ private fun ServerFormSheet(store: StoreOf<AppFeature.State, AppFeature.Action>)
                 onValueChange = { store.send(AppFeature.Action.ServerURLChanged(it)) },
                 label = stringResource(R.string.app_server_form_address),
                 placeholder = "http://192.168.1.20:4096",
+                textStyle = OpenCodeTextFieldDefaults.textStyle.copy(textDirection = TextDirection.Ltr),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                 modifier = Modifier.fillMaxWidth(),
@@ -719,6 +738,7 @@ private fun ServerFormSheet(store: StoreOf<AppFeature.State, AppFeature.Action>)
                 onValueChange = { store.send(AppFeature.Action.UsernameChanged(it)) },
                 label = stringResource(R.string.app_server_form_username),
                 placeholder = "opencode",
+                textStyle = OpenCodeTextFieldDefaults.textStyle.copy(textDirection = TextDirection.Ltr),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                 modifier = Modifier.fillMaxWidth(),
@@ -739,6 +759,7 @@ private fun ServerFormSheet(store: StoreOf<AppFeature.State, AppFeature.Action>)
                         },
                         label = stringResource(R.string.app_server_form_password),
                         placeholder = stringResource(R.string.app_server_form_password),
+                        textStyle = OpenCodeTextFieldDefaults.textStyle.copy(textDirection = TextDirection.Ltr),
                         singleLine = true,
                         visualTransformation = if (revealsPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
@@ -867,6 +888,7 @@ private fun HeaderFields(
                     value = header.name,
                     onValueChange = { value -> update(index) { it.copy(name = value) } },
                     placeholder = stringResource(R.string.app_server_form_header_name),
+                    textStyle = OpenCodeTextFieldDefaults.textStyle.copy(textDirection = TextDirection.Ltr),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                     modifier = modifier.semantics { contentDescription = nameDescription },
@@ -878,6 +900,7 @@ private fun HeaderFields(
                     value = header.value,
                     onValueChange = { value -> update(index) { it.copy(value = value) } },
                     placeholder = stringResource(R.string.app_server_form_header_value),
+                    textStyle = OpenCodeTextFieldDefaults.textStyle.copy(textDirection = TextDirection.Ltr),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                     modifier = modifier.semantics { contentDescription = valueDescription },

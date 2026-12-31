@@ -24,6 +24,12 @@
     <string name="drawer_new_session">Naujas seansas</string>
     <string name="drawer_start_voice_call_description">Pradėti balso skambutį</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Seansai</string>
+    <string name="drawer_shortcut_search">Ieškoti seansų</string>
+    <string name="drawer_shortcut_previous">Ankstesnis seansas</string>
+    <string name="drawer_shortcut_next">Kitas seansas</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Suarchyvuoti</string>
     <string name="drawer_archived_search_placeholder">Ieškoti archyve</string>
@@ -40,7 +46,6 @@
     <string name="drawer_mark_as_unread">Pažymėti kaip neperskaitytą</string>
     <string name="drawer_mute">Nutildyti</string>
     <string name="drawer_unmute">Įjungti garsą</string>
-    <string name="drawer_hide">Slėpti</string>
     <string name="drawer_unhide">Rodyti</string>
     <string name="drawer_move_up">Perkelti aukštyn</string>
     <string name="drawer_move_down">Perkelti žemyn</string>
@@ -152,6 +157,7 @@
         <item quantity="many">Nepavyko ištrinti %1$d seanso</item>
         <item quantity="other">Nepavyko ištrinti %1$d seansų</item>
     </plurals>
+    <string name="drawer_rename_session_error">Nepavyko pervardyti „%1$s“</string>
     <string name="drawer_archive_error">Nepavyko suarchyvuoti „%1$s“</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">Nepavyko suarchyvuoti %1$d seanso</item>

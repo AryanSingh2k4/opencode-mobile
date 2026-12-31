@@ -3,7 +3,9 @@ package ai.opencode.feature.settings
 import ai.opencode.core.R as CoreR
 import ai.opencode.core.experiments.key
 import ai.opencode.core.sharing.ExperimentalFeature
+import ai.opencode.core.sharing.NewSessionStart
 import ai.opencode.core.sharing.SessionListGrouping
+import ai.opencode.core.sharing.OpenAtLaunch
 import ai.opencode.core.sharing.SharedKeys
 import ai.opencode.core.sharing.TranscriptVerbosity
 import ai.opencode.core.sharing.shared
@@ -28,8 +30,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 
 /**
- * Settings › Sessions: Composer (Return Key Sends, Agent Selection, Dictation), Transcript (Verbosity, Show Thinking) and
- * the default agent, and Session List (Group By, Open Sessions) and Show Sessions From (a switch per saved
+ * Settings › Sessions: Composer (Return Key Sends, Agent Selection, Dictation), Transcript (Verbosity, Show Thinking),
+ * New Sessions (Start In and the default agent), and Session List (Group By, Open Sessions) and Show Sessions From (a switch per saved
  * server, the first five until Show All) while Session List Options is on. Replaces Settings › Composer.
  */
 @Composable
@@ -37,9 +39,13 @@ fun SessionsSettingsView(store: SettingsStore) {
     val returnKeySends by remember { shared(SharedKeys.returnKeySends).flow }.collectAsState()
     val agentSelection by remember { shared(SharedKeys.agentSelection).flow }.collectAsState()
     val dictation by remember { shared(SharedKeys.dictation).flow }.collectAsState()
+    val sendVoiceAsAudio by remember { shared(SharedKeys.sendVoiceAsAudio).flow }.collectAsState()
+    val audioFooter = stringResource(R.string.settings_sessions_audio_footer)
     val showThinking by remember { shared(SharedKeys.showThinking).flow }.collectAsState()
     val verbosity by remember { shared(SharedKeys.transcriptVerbosity).flow }.collectAsState()
     val defaultAgent by remember { shared(SharedKeys.defaultAgentID).flow }.collectAsState()
+    val newSessionStart by remember { shared(SharedKeys.newSessionStart).flow }.collectAsState()
+    val defaultDirectory by store.observe { it.defaultDirectory }
     val agents by remember { shared(ServerSharedKeys.knownPrimaryAgents).flow }.collectAsState()
     val sessionList by remember { shared(ExperimentalFeature.sessionList.key).flow }.collectAsState()
     val showsOpen by remember { shared(SharedKeys.sessionListShowsOpen).flow }.collectAsState()
@@ -57,8 +63,42 @@ fun SessionsSettingsView(store: SettingsStore) {
     val serversHeader = stringResource(R.string.settings_sessions_servers_header)
     val serversFooter = stringResource(R.string.settings_sessions_servers_footer)
     var showsAllServers by rememberSaveable { mutableStateOf(false) }
+    val startFooter = when (newSessionStart) {
+        NewSessionStart.DefaultDirectory -> {
+            val directory = defaultDirectory
+            if (directory != null) {
+                stringResource(R.string.settings_sessions_start_in_default_directory_footer, directory)
+            } else {
+                stringResource(R.string.settings_sessions_start_in_default_directory_unknown_footer)
+            }
+        }
+        NewSessionStart.RecentProject -> stringResource(R.string.settings_sessions_start_in_recent_project_footer)
+    }
+    val openAtLaunchChoices by remember { shared(SharedKeys.openAtLaunchChoices).flow }.collectAsState()
+    val openAtLaunchTitle by store.observe { it.openAtLaunchTitle }
+    val openAtLaunchFooter = stringResource(R.string.settings_sessions_open_at_launch_footer)
+    val newSession = stringResource(R.string.settings_sessions_open_at_launch_new_session)
+    val lastSession = stringResource(R.string.settings_sessions_open_at_launch_last_session)
 
     SettingsPageScaffold(title = stringResource(R.string.settings_sessions_title), store = store) {
+        val serverID = currentServerID
+        if (serverID != null) {
+            settingsSection(key = "open-at-launch", footer = footerText(openAtLaunchFooter)) {
+                val choice = OpenAtLaunch.resolve(serverID, openAtLaunchChoices)
+                val options = buildList {
+                    add(SettingsMenuOption<OpenAtLaunch>(OpenAtLaunch.NewSession, newSession))
+                    add(SettingsMenuOption<OpenAtLaunch>(OpenAtLaunch.LastSession, lastSession))
+                    if (choice is OpenAtLaunch.Session) add(SettingsMenuOption<OpenAtLaunch>(choice, openAtLaunchTitle ?: stringResource(R.string.settings_sessions_open_at_launch)))
+                }
+                SettingsMenuRow(
+                    title = stringResource(R.string.settings_sessions_open_at_launch),
+                    value = options.first { it.value == choice }.title,
+                    selection = choice,
+                    options = options,
+                    onSelect = { send(HomeSettingsFeature.Action.OpenAtLaunchChanged(serverID, it)) },
+                )
+            }
+        }
         settingsSection(key = "return", header = composerHeader) {
             SettingsToggleRow(
                 stringResource(R.string.settings_sessions_return_key_sends),
@@ -74,6 +114,14 @@ fun SessionsSettingsView(store: SettingsStore) {
                 stringResource(R.string.settings_sessions_dictation),
                 checked = dictation,
                 onCheckedChange = { send(HomeSettingsFeature.Action.DictationChanged(it)) },
+            )
+        }
+        settingsSection(key = "send-voice-as-audio", footer = footerText(audioFooter)) {
+            SettingsToggleRow(
+                stringResource(R.string.settings_sessions_send_voice_as_audio),
+                checked = sendVoiceAsAudio,
+                onCheckedChange = { send(HomeSettingsFeature.Action.SendVoiceAsAudioChanged(it)) },
+                enabled = dictation,
             )
         }
         settingsSection(key = "transcript", header = transcriptHeader) {
@@ -121,11 +169,15 @@ fun SessionsSettingsView(store: SettingsStore) {
                 }
             }
         }
-        if (agentSelection) {
-            settingsSection(
-                key = "default-agent",
-                header = newSessionsHeader,
-            ) {
+        settingsSection(key = "new-sessions", header = newSessionsHeader, footer = footerText(startFooter)) {
+            SettingsMenuRow(
+                title = stringResource(R.string.settings_sessions_start_in),
+                value = newSessionStart.title,
+                selection = newSessionStart,
+                options = NewSessionStart.entries.map { SettingsMenuOption(it, it.title) },
+                onSelect = { send(HomeSettingsFeature.Action.NewSessionStartChanged(it)) },
+            )
+            if (agentSelection) {
                 val options = buildList {
                     add(SettingsMenuOption("", serverDefault))
                     agents.forEach { add(SettingsMenuOption(it.id, it.displayName)) }

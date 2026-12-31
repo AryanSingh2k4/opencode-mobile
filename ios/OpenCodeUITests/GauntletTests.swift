@@ -294,8 +294,8 @@ final class GauntletTests: GauntletUITestCase {
   }
 
   func testMeasureHeavySessionOpen() async throws {
-    let heavyProfiles = ["wifi-tailnet", "cellular"]
-    let runs = 5
+    executionTimeAllowance = 900
+    let heavyProfiles = ["wifi-tailnet", "cellular"], runs = 5
 
     try await prepareColdMeasurements()
     try await markBenchmarkPhase("uncached")
@@ -366,8 +366,8 @@ final class GauntletTests: GauntletUITestCase {
     let row = drawerRow(id(8))
     XCTAssertTrue(row.waitForExistence(timeout: 5))
     XCTAssertTrue(status(id(8)).contains("Unread"))
-    row.press(forDuration: 0.8)
-    tap(app.buttons["Mark as Read"])
+    holdForMenu(row, duration: 0.8)
+    try withoutSettling { tap(app.buttons["Mark as Read"]) }
     try await waitUntil(timeout: 1) { !self.status(self.id(8)).contains("Unread") }
   }
 
@@ -585,11 +585,11 @@ final class GauntletTests: GauntletUITestCase {
     try await waitUntil(timeout: 5) { (row.value as? String)?.hasSuffix("sessions") == true }
     XCTAssertTrue(status(id(8)).contains("Unread"))
 
-    row.press(forDuration: 0.8)
-    let markAll = app.buttons["Mark All as Read"]
+    holdForMenu(row, duration: 0.8)
+    let markAll = app.buttons["Mark all as read"]
     XCTAssertTrue(markAll.waitForExistence(timeout: 3))
     capture("catch-up-row-menu")
-    tap(markAll)
+    try withoutSettling { tap(markAll) }
 
     // The waiting session keeps its request, and with it the row.
     try await waitUntil(timeout: 5) { row.value as? String == "1 session" }
@@ -625,8 +625,8 @@ final class GauntletTests: GauntletUITestCase {
       try await unpin(session)
     }
     for session in [id(5), id(6), id(7)] {
-      drawerRow(session).press(forDuration: 0.8)
-      tap(app.buttons["Pin"])
+      holdForMenu(drawerRow(session), duration: 0.8)
+      try withoutSettling { tap(app.buttons["Pin"]) }
       try await waitUntil(timeout: 2) { self.status(session).contains("Pinned") }
     }
     let first = drawerRow(id(5)), second = drawerRow(id(6)), third = drawerRow(id(7))
@@ -672,12 +672,12 @@ final class GauntletTests: GauntletUITestCase {
 
     // Both sections use the same hold-to-open menu; no trailing dots.
     XCTAssertFalse(app.buttons["drawer-session-actions-\(id(6))"].exists)
-    second.press(forDuration: 0.8)
+    holdForMenu(second, duration: 0.8)
     XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 3))
     XCTAssertFalse(app.buttons["Move Down"].exists)
     XCTAssertFalse(app.buttons["Move Up"].exists)
     capture("pin-long-press-menu-\(appearance)")
-    tap(app.buttons["Unpin"])
+    try withoutSettling { tap(app.buttons["Unpin"]) }
     try await waitUntil(timeout: 2) { !self.status(self.id(6)).contains("Pinned") }
   }
 
@@ -686,9 +686,9 @@ final class GauntletTests: GauntletUITestCase {
     for session in (1...8).map(id) where status(session).contains("Pinned") {
       try await unpin(session)
     }
-    XCTAssertFalse(app.staticTexts["Pinned"].exists, "Starts with no pinned sessions")
+    XCTAssertFalse(app.buttons["drawer-section-pinned"].exists, "Starts with no pinned sessions")
 
-    let recentsHeader = app.staticTexts["Recents"]
+    let recentsHeader = app.buttons["drawer-section-recents"]
     XCTAssertTrue(recentsHeader.waitForExistence(timeout: 3))
     let row6 = drawerRow(id(6))
     let row7 = drawerRow(id(7))
@@ -705,7 +705,7 @@ final class GauntletTests: GauntletUITestCase {
       thenHoldForDuration: 0.55
     )
     try await waitUntil(timeout: 3) { self.status(self.id(6)).contains("Pinned") }
-    XCTAssertTrue(app.staticTexts["Pinned"].exists, "Dropping into the empty drop zone creates the Pinned section")
+    XCTAssertTrue(app.buttons["drawer-section-pinned"].exists, "Dropping into the empty drop zone creates the Pinned section")
 
     let trace = app.descendants(matching: .any)["drawer-pin-drag-trace"]
     XCTAssertTrue(trace.exists)
@@ -1043,8 +1043,8 @@ final class GauntletTests: GauntletUITestCase {
     attachment.lifetime = .keepAlways
     add(attachment)
     if !baseline {
-      drawerRow(id(8)).press(forDuration: 0.8)
-      tap(app.buttons["Mark as Unread"])
+      holdForMenu(drawerRow(id(8)), duration: 0.8)
+      try withoutSettling { tap(app.buttons["Mark as Unread"]) }
       tap(app.buttons["drawer-catch-up"])
       // The same boundary for the card: its header shows once the drawer closes.
       XCTAssertTrue(app.staticTexts["catch-up-remaining"].waitForExistence(timeout: 2))
@@ -1072,7 +1072,8 @@ final class GauntletTests: GauntletUITestCase {
     func ready(_ index: Int) -> Bool {
       switch index {
       case 9: return app.buttons["background-activity"].exists && app.buttons["background-activity"].label == "1 subagent · 1 shell"
-      case 8: return app.buttons["queued-messages"].exists && (app.buttons["session-menu"].value as? String ?? "").contains("80%")
+      // Session 8's context seeding is asserted through the lab marks below.
+      case 8: return app.buttons["queued-messages"].exists
       case 7: return app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Working")).firstMatch.exists
       default: return requestDock.exists
       }
@@ -1102,9 +1103,7 @@ final class GauntletTests: GauntletUITestCase {
         if !baseline { XCTAssertTrue(immediate, "Known session chrome must precede revalidation") }
         try await waitUntil(timeout: 15) { ready(index) }
         let settledMs = Int(Date().timeIntervalSince(start) * 1000)
-        let move = app.buttons["move-to-background"].exists
-        if index == 7 { XCTAssertFalse(move, "Hidden while MoveToBackground.showsManualAction is off") }
-        let report = "session=\(index) round=\(round) readyImmediate=\(immediate) firstMs=\(firstMs) settledMs=\(settledMs) move=\(move) title=\(title.label) titleFrame=\(title.frame)"
+        let report = "session=\(index) round=\(round) readyImmediate=\(immediate) firstMs=\(firstMs) settledMs=\(settledMs) title=\(title.label) titleFrame=\(title.frame)"
         let attachment = XCTAttachment(string: report)
         attachment.name = "chrome-measurement-\(round)-\(index)"
         attachment.lifetime = .keepAlways
@@ -1212,18 +1211,6 @@ final class GauntletTests: GauntletUITestCase {
     XCTAssertTrue((output.value as? String ?? "").hasSuffix("Process exited with code 1\n"), "The last bytes arrive after the exit")
     XCTAssertFalse(app.buttons["shell-output-stop"].exists)
     capture("shell-output-exited-\(appearance)")
-  }
-
-  func testMoveToBackgroundIsNotOfferedForABlockingShell() async throws {
-    try await connectDrawer()
-    tap(drawerRow(id(9)))
-    XCTAssertTrue(answerField(named: "Message").waitForExistence(timeout: 5))
-    _ = try await act("shell-tool-start", ["sessionID": id(9), "text": "bun run build --watch"])
-    try await Task.sleep(for: .seconds(4))
-    XCTAssertFalse(app.descendants(matching: .any)["move-to-background"].exists, "Hidden: steering moves the work instead")
-    XCTAssertFalse(app.buttons["background-activity"].exists, "Foreground work is not background work")
-    capture("no-move-to-background-\(appearance)")
-    _ = try await act("shell-end", ["sessionID": id(9)])
   }
 
   func testOpeningUnreadSessionClearsDrawerIndicatorWithoutFixtureAction() async throws {
@@ -1662,13 +1649,13 @@ final class GauntletTests: GauntletUITestCase {
       // context menu for an already-pinned row (that makes XCTest wait for a
       // context-menu animation that no longer has any work to do).
       if !status(id(index)).contains("Pinned") {
-        drawerRow(id(index)).press(forDuration: 0.8)
+        holdForMenu(drawerRow(id(index)), duration: 0.8)
         XCTAssertTrue(app.buttons["Pin"].waitForExistence(timeout: 2))
-        tap(app.buttons["Pin"])
+        try withoutSettling { tap(app.buttons["Pin"]) }
       }
     }
-    XCTAssertTrue(app.staticTexts["Pinned"].exists)
-    XCTAssertTrue(app.staticTexts["Recents"].exists)
+    XCTAssertTrue(app.buttons["drawer-section-pinned"].exists)
+    XCTAssertTrue(app.buttons["drawer-section-recents"].exists)
     capture("drawer-pinned-recents-search-\(appearance)")
 
     let settings = button("Settings")

@@ -448,9 +448,10 @@ struct MediaReferenceTests {
     func imageContentRevised(in view: UIView) { revisions += 1 }
   }
 
-  /// Polls the main actor until `condition` holds, for at most two seconds.
-  private func eventually(_ condition: () -> Bool) async {
-    for _ in 0..<200 where !condition() {
+  /// Polls the main actor until `condition` holds, for at most `timeoutSeconds` seconds.
+  private func eventually(timeoutSeconds: Double = 2, _ condition: () -> Bool) async {
+    let steps = max(1, Int((timeoutSeconds * 100).rounded()))
+    for _ in 0..<steps where !condition() {
       try? await Task.sleep(for: .milliseconds(10))
     }
   }
@@ -536,6 +537,118 @@ struct MediaReferenceTests {
       shown.rootView = mosaic(Self.hashB, server: server)
       #expect(abs(mosaicHeight(shown) - 225) < 0.5)
       #expect(viewport.revisions == 1)
+    }
+  }
+
+  @Test
+  func persistedMediaSizesKeepExactFrameOneMosaicAspectAfterMemoryEvictionAndRelaunch() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appending(component: "media-size-persist-\(UUID().uuidString)", directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    let widePNG = try #require(
+      UIGraphicsImageRenderer(size: CGSize(width: 1320, height: 752), format: format).image { ctx in
+        UIColor.systemCyan.setFill()
+        ctx.fill(CGRect(x: 0, y: 0, width: 1320, height: 752))
+      }.pngData()
+    )
+
+    let hashes = ["11", "22", "33", "44"].map { String(repeating: $0, count: 32) }
+    let attachments = hashes.enumerated().map { index, hash in
+      OpenCodeImageAttachment(id: "wide-\(index)", mediaHash: hash, mime: "image/png")
+    }
+    let server = OpenCodeServer(url: "https://example.invalid", username: "user", password: "secret")
+    let loader = MediaReferenceLoader(
+      directory: tempDir,
+      persistsSizes: true,
+      fetch: { _, _ throws(OpenCodeClientError) in .init(statusCode: 200, data: widePNG) },
+      notificationCenter: NotificationCenter()
+    )
+    await loader.warmSizes()?.value
+
+    for hash in hashes {
+      let result = await loader.load(server: server, hash: hash)
+      #expect(result == .loaded(widePNG))
+      #expect(loader.cachedSize(hash) == CGSize(width: 1320, height: 752))
+    }
+
+    let mosaicWidth: CGFloat = 398
+    let expectedRows = JustifiedImageRows(
+      aspects: Array(repeating: 1320.0 / 752.0, count: 4),
+      width: mosaicWidth
+    )
+    #expect(expectedRows.frames.count == 4)
+    #expect(expectedRows.frames.allSatisfy { abs($0.width - mosaicWidth) < 0.5 })
+    #expect(abs(expectedRows.height - 919.0) < 0.5)
+
+    func measureFrameOneHeight(client: MediaReferenceClient) -> CGFloat {
+      withDependencies {
+        $0.transcriptImageCache = DecodedImageCache()
+        $0.mediaReferenceClient = client
+      } operation: {
+        let host = UIHostingController(rootView: ToolImageMosaic(images: attachments) { _ in })
+        host.view.frame = CGRect(x: 0, y: 0, width: mosaicWidth, height: 1200)
+        host.view.layoutIfNeeded()
+        return host.sizeThatFits(in: CGSize(width: mosaicWidth, height: .infinity)).height
+      }
+    }
+
+    // 1. After memory purge + fresh DecodedImageCache, Frame 1 keeps 4 full-width rows (~919 pt, not 398 pt).
+    loader.purgeMemory()
+    for hash in hashes { #expect(loader.cachedData(hash) == nil) }
+    let afterPurgeHeight = measureFrameOneHeight(client: MediaReferenceClient(loader: loader))
+    #expect(abs(afterPurgeHeight - expectedRows.height) < 0.5)
+    #expect(abs(afterPurgeHeight - mosaicWidth) > 400)
+
+    // 2. After disk persistence and a brand-new loader (simulated relaunch), Frame 1 still resolves ~919 pt.
+    let sizesURL = tempDir.appending(component: "sizes.json")
+    await eventually(timeoutSeconds: 8) { FileManager.default.fileExists(atPath: sizesURL.path) }
+    #expect(FileManager.default.fileExists(atPath: sizesURL.path))
+
+    let relaunched = MediaReferenceLoader(
+      directory: tempDir,
+      persistsSizes: true,
+      fetch: { _, _ throws(OpenCodeClientError) in
+        throw OpenCodeClientError(message: "Unexpected network fetch", statusCode: 500)
+      },
+      notificationCenter: NotificationCenter()
+    )
+    await relaunched.warmSizes()?.value
+    for hash in hashes {
+      #expect(relaunched.cachedData(hash) == nil)
+      #expect(relaunched.cachedSize(hash) == CGSize(width: 1320, height: 752))
+    }
+    let afterRelaunchHeight = measureFrameOneHeight(client: MediaReferenceClient(loader: relaunched))
+    #expect(abs(afterRelaunchHeight - expectedRows.height) < 0.5)
+  }
+
+  @Test
+  func aToolImageTheServerNoLongerHasIsntShown() async {
+    let server = OpenCodeServer(url: "https://example.invalid", username: "user", password: "secret")
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+    window.isHidden = false
+    defer { window.isHidden = true }
+    await withDependencies {
+      $0.transcriptImageCache = DecodedImageCache()
+      $0.mediaReferenceClient = MediaReferenceClient(
+        cachedData: { _ in nil }, isUnavailable: { _, hash in hash == Self.hashB }, load: { _, _ in .unavailable }
+      )
+    } operation: {
+      let gone = OpenCodeImageAttachment(id: "gone", mediaHash: Self.hashB, mime: "image/png")
+      let kept = OpenCodeImageAttachment(id: "kept", mediaHash: Self.hashA, mime: "image/png")
+      let placeholder = OpenCodeImageAttachment(id: "placeholder", name: "chart.png", mime: "image/png", isUnavailable: true)
+      #expect(ToolImageMosaic.available([gone, kept, placeholder], server: server).map(\.id) == ["kept"])
+      let known = mosaicHost(Self.hashB, server: server, in: window)
+      defer { known.view.removeFromSuperview() }
+      #expect(mosaicHeight(known) == 0)
+      // Found out while it loads: its tile goes.
+      let found = mosaicHost(Self.hashA, server: server, in: window)
+      defer { found.view.removeFromSuperview() }
+      #expect(mosaicHeight(found) == 400)
+      await eventually { mosaicHeight(found) == 0 }
+      #expect(mosaicHeight(found) == 0)
     }
   }
 
@@ -632,7 +745,7 @@ struct MediaReferenceTests {
         load: { _, hash in
           if hash == Self.hashA {
             if shouldFailFirst.withValue({ let v = $0; $0 = false; return v }) {
-              return .failed("Couldn’t load image")
+              return .failed
             }
             return .loaded(pngData)
           }

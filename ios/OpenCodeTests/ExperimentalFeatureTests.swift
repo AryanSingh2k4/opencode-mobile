@@ -14,7 +14,11 @@ struct ExperimentalFeatureTests {
       @Shared(.experimental(.inAppBrowser)) var inAppBrowser
       #expect(inAppBrowser == false)
       $inAppBrowser.withLock { $0 = true }
-      #expect(ExperimentalFeatures.liveValue(.inAppBrowser))
+      #if APP_STORE
+      #expect(ExperimentalFeatures.liveValue(.inAppBrowser) == false)
+      #else
+      #expect(ExperimentalFeatures.liveValue(.inAppBrowser) == true)
+      #endif
       #expect(defaults.bool(forKey: "experimental-in-app-browser"), "The key is the phone's saved choice: never rename it")
     }
     #expect(ExperimentalFeatures.testValue(.inAppBrowser) == false)
@@ -33,12 +37,6 @@ struct ExperimentalFeatureTests {
     }
   }
 
-  /// Welcome Preview moved to Developer › Playgrounds; it's not in the pane.
-  @Test func welcomePreviewLeftExperimental() {
-    #expect(ExperimentalFeature.allCases.filter { $0.group == nil } == [.welcomePreview])
-    #expect(!ExperimentalGroup.allCases.flatMap(\.features).contains(.welcomePreview))
-  }
-
   @Test func everyExperimentHasACopyForSettings() {
     for feature in ExperimentalFeature.allCases {
       #expect(!feature.title.isEmpty)
@@ -52,11 +50,11 @@ struct ExperimentalFeatureTests {
 
   @Test func everyExperimentSitsInOneGroupInAStableOrder() {
     #expect(ExperimentalGroup.allCases == [.composer, .calls, .drawer, .transcript])
-    #expect(Set(ExperimentalGroup.allCases.flatMap(\.features)) == Set(ExperimentalFeature.allCases.filter { $0.group != nil }))
-    #expect(ExperimentalGroup.composer.features == [.agentSelection, .hideModels])
+    #expect(Set(ExperimentalGroup.allCases.flatMap(\.features)) == Set(ExperimentalFeature.allCases))
+    #expect(ExperimentalGroup.composer.features == [.hideModels, .shareSheetDictation])
     #expect(ExperimentalGroup.calls.features == [.backgroundCallIntent, .voiceSessionDelegator, .shareScreenWithAgents, .voiceCallMemory])
-    #expect(ExperimentalGroup.drawer.features == [.inboxSidebar, .sessionLiveActivity, .soundEffects])
-    #expect(ExperimentalGroup.transcript.features == [.inAppBrowser])
+    #expect(ExperimentalGroup.drawer.features == [.inboxSidebar, .sidebarNeedsAttentionOnly, .quickSessionOpening, .sessionLiveActivity, .soundEffects])
+    #expect(ExperimentalGroup.transcript.features == [.inAppBrowser, .nativeMermaid, .mediaCarousel, .compactImagePreviews])
     #expect(ExperimentalGroup.allCases.map(\.title) == ["Composer", "Calls", "Drawer", "Transcript"])
   }
 
@@ -68,7 +66,7 @@ struct ExperimentalFeatureTests {
       "composer-autocomplete", "server-flow", "plus-menu-sheet", "project-icons",
       "floating-call", "call-tray", "image-link-previews", "living-orb", "new-messages-divider",
       "open-links-from-calls", "audio-in-calls", "server-details", "server-voice", "one-picker",
-      "model-picker", "new-model-picker", "custom-model-picker",
+      "model-picker", "new-model-picker", "custom-model-picker", "welcome-preview", "agent-selection",
     ]
     let defaults = UserDefaults(suiteName: "experimental-retired-\(UUID().uuidString)")!
     for (index, name) in retired.enumerated() {
@@ -95,6 +93,18 @@ struct ExperimentalFeatureTests {
     #expect(defaults.bool(forKey: "experimental-in-app-browser"), "Live experiments keep their switch")
   }
 
+  /// Agent Selection is off by default, but stays on for those who had
+  /// turned the experiment on.
+  @Test(arguments: [true, false])
+  func agentSelectionKeepsAnExperimentSwitchedOn(on: Bool) {
+    let defaults = UserDefaults(suiteName: "experimental-agents-\(UUID().uuidString)")!
+    defaults.set(on, forKey: "experimental-agent-selection")
+    ExperimentalFeature.removeRetiredSwitches(in: defaults)
+    ExperimentalFeature.removeRetiredSwitches(in: defaults)
+    #expect(defaults.bool(forKey: "agent-selection") == on)
+    #expect(defaults.object(forKey: "experimental-agent-selection") == nil)
+  }
+
   @Test func voiceDemoModeRequiresDeveloperMode() {
     let defaults = UserDefaults(suiteName: "experimental-dev-\(UUID().uuidString)")!
     withDependencies {
@@ -108,12 +118,21 @@ struct ExperimentalFeatureTests {
       $demoMode.withLock { $0 = true }
       $developerMode.withLock { $0 = false }
 
+      #if APP_STORE
+      #expect(ExperimentalFeature.inAppBrowser.isActive(true) == false)
+      #expect(ExperimentalFeatures.liveValue(.inAppBrowser) == false)
+      #else
       #expect(ExperimentalFeature.inAppBrowser.isActive(true) == true)
       #expect(ExperimentalFeatures.liveValue(.inAppBrowser) == true)
+      #endif
       #expect(VoiceAudioDemoMode.isEnabled == false)
 
       $developerMode.withLock { $0 = true }
+      #if APP_STORE
+      #expect(VoiceAudioDemoMode.isEnabled == false)
+      #else
       #expect(VoiceAudioDemoMode.isEnabled == true)
+      #endif
     }
   }
 }

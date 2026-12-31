@@ -22,6 +22,12 @@
     <string name="drawer_new_session">Шинэ сесс</string>
     <string name="drawer_start_voice_call_description">Дуут дуудлага эхлүүлэх</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Сессүүд</string>
+    <string name="drawer_shortcut_search">Сесс хайх</string>
+    <string name="drawer_shortcut_previous">Өмнөх сесс</string>
+    <string name="drawer_shortcut_next">Дараагийн сесс</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Архивласан</string>
     <string name="drawer_archived_search_placeholder">Архиваас хайх</string>
@@ -38,7 +44,6 @@
     <string name="drawer_mark_as_unread">Уншаагүйгээр тэмдэглэх</string>
     <string name="drawer_mute">Мэдэгдлийг хаах</string>
     <string name="drawer_unmute">Мэдэгдлийг нээх</string>
-    <string name="drawer_hide">Нуух</string>
     <string name="drawer_unhide">Ил гаргах</string>
     <string name="drawer_move_up">Дээш зөөх</string>
     <string name="drawer_move_down">Доош зөөх</string>
@@ -142,6 +147,7 @@
         <item quantity="one">%1$d сессийг устгаж чадсангүй</item>
         <item quantity="other">%1$d сессийг устгаж чадсангүй</item>
     </plurals>
+    <string name="drawer_rename_session_error">“%1$s”-ийн нэрийг өөрчилж чадсангүй</string>
     <string name="drawer_archive_error">“%1$s”-г архивлаж чадсангүй</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">%1$d сессийг архивлаж чадсангүй</item>

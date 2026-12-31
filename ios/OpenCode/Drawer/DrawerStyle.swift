@@ -135,11 +135,9 @@ nonisolated enum DrawerRowEmphasis: Equatable {
   init(selected: Bool, muted: Bool, indicator: HomeFeature.State.Indicator) {
     if selected { self = .selected }
     else if muted { self = .muted }
-    else if indicator == .none { self = .read }
+    else if indicator == .none || indicator == .running { self = .read }
     else { self = .active }
   }
-
-  var weight: UIFont.Weight { weight() }
 
   func weight(
     unread: DrawerFontWeight = DrawerTunables.unreadWeight.value,
@@ -235,8 +233,10 @@ nonisolated extension DrawerTunables {
   static let projectIconCornerRadius = Tunable<CGFloat>("drawer.projectIcon.cornerRadius", "Project icon corner radius", default: 5.5, in: 2...10, step: 0.5)
   static let projectIconGap = Tunable<CGFloat>("drawer.projectIcon.gap", "Project icon to title", default: 9, in: 4...16, step: 0.5)
   /// The tile's lighting (D-137 Lit Glass Edge): a specular highlight from
-  /// the top, a 0.5 pt white edge fading toward the bottom, a contact shadow.
+  /// the top (softer on images), a 0.5 pt white edge fading toward the bottom,
+  /// and contact + ambient drop shadows.
   static let projectIconHighlight = Tunable<Double>("drawer.projectIcon.highlight", "Project icon highlight", default: 0.3, in: 0...0.6, step: 0.01)
+  static let projectIconImageHighlight = Tunable<Double>("drawer.projectIcon.imageHighlight", "Project icon image highlight", default: 0.18, in: 0...0.6, step: 0.02)
   static let projectIconEdgeOpacity = Tunable<Double>("drawer.projectIcon.edgeOpacity", "Project icon edge", default: 0.6, in: 0...1, step: 0.05)
   static let projectIconShadow = Tunable<Double>("drawer.projectIcon.shadow", "Project icon shadow", default: 1, in: 0...2, step: 0.05)
   /// A long title fades out over its last `titleFade` points instead of an
@@ -378,7 +378,7 @@ struct DrawerShortcutLabel<Title: View, Accessory: View>: View {
     HStack(spacing: 8) {
       Image(systemName: systemImage)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .foregroundStyle(.tint)
+        .foregroundStyle(.secondary)
         .frame(width: min(symbolWidth, 30), alignment: .leading)
         .accessibilityHidden(true)
       title

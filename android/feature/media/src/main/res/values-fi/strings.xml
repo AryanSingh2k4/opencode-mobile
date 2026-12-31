@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">Näytä esikatselu</string>
     <string name="media_file_show_source_description">Näytä lähde</string>
+    <string name="media_file_markdown_too_large">Näytetään lähde – tiedosto on liian suuri tai monimutkainen esikatseltavaksi</string>
     <string name="media_file_unwrap_lines_description">Älä rivitä</string>
     <string name="media_file_wrap_lines_description">Rivitä</string>
     <string name="media_file_start_pip_description">Aloita kuva kuvassa</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">Ladataan jakamista varten</string>
     <string name="media_file_confirm_large_message">Tiedoston koko on %1$s. Ladataanko se katseltavaksi tällä laitteella?</string>
     <string name="media_file_download">Lataa</string>
+    <string name="media_file_save_to_downloads">Tallenna latauksiin</string>
+    <string name="media_file_saved_to_downloads">Tallennettu latauksiin</string>
+    <string name="media_file_save_failed">Tiedoston tallentaminen latauksiin epäonnistui.</string>
     <string name="media_file_open_in_another_app">Avaa toisessa sovelluksessa</string>
     <string name="media_file_no_app_message">Mikään tämän laitteen sovellus ei voi avata tätä tiedostoa. Voit tallentaa sen tai lähettää sen muualle jakamalla.</string>
     <string name="media_file_pdf_page_description">Sivu %1$d / %2$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">Palvelin lähetti odottamattoman vastauksen.</string>
     <string name="media_file_error_over_limit">Tiedosto ylittää latauksen kokorajan.</string>
     <string name="media_file_error_size_unknown">Palvelin ei ilmoittanut liitteen kokoa.</string>
+    <string name="media_file_error_cancelled">Lataus peruutettiin.</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">Lataukset</string>
     <string name="media_file_downloading">Ladataan…</string>
     <string name="media_file_downloading_size">Ladataan %1$s</string>
     <string name="media_file_downloading_progress">Ladataan %1$s / %2$s</string>
@@ -103,6 +109,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">Avaa %1$s</string>
+    <string name="media_inline_audio_error">Äänen toisto epäonnistui</string>
+    <string name="media_inline_audio_format">Ääni</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">Takaisin istuntoon</string>

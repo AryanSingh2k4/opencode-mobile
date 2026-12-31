@@ -105,10 +105,10 @@ extension InboxSidebarFeature {
       for failure in failures { state.status.archivedIDs.remove(failure.sessionID) }
       guard let first = failures.first else { return .none }
       AppLog.network.notice("Bulk archive failed count=\(failures.count) of=\(archived.count + failures.count): \(first.error.logSummary)")
-      let message = failures.count == 1
-        ? "Couldn’t archive “\(first.title)”. \(first.error.message)"
-        : "Couldn’t archive \(failures.count) sessions. \(first.error.message)"
-      return failed(&state, message)
+      let summary = failures.count == 1
+        ? "Couldn’t archive “\(first.title)”"
+        : "Couldn’t archive \(failures.count) sessions"
+      return failed(&state, Self.errorMessage(summary, for: first.error))
 
     case .selectAllTapped, .readTapped, .muteTapped, .archiveTapped, .deleteTapped, .deleteConfirmed, .deleteFinished:
       return .none
@@ -254,9 +254,10 @@ extension HomeFeature {
         state.recentlyDeletedIDs.remove(failure.backup.session.id)
         restoreSession(&state, from: failure.backup)
       }
-      state.deletionError = failures.count == 1
-        ? "Couldn’t delete “\(first.backup.session.title)”. \(first.error.message)"
-        : "Couldn’t delete \(failures.count) sessions. \(first.error.message)"
+      let summary = failures.count == 1
+        ? "Couldn’t delete “\(first.backup.session.title)”"
+        : "Couldn’t delete \(failures.count) sessions"
+      state.deletionError = InboxSidebarFeature.errorMessage(summary, for: first.error)
       haptics.play(.error)
       return .run { send in
         try await clock.sleep(for: .seconds(3))
@@ -282,7 +283,7 @@ extension HomeFeature {
     let ids = backups.map(\.session.id)
     var cancelSelected = backups.contains { $0.replacementDraftID != nil }
     if let fetch = state.selectedTranscriptFetch, ids.contains(fetch.sessionID) {
-      state.selectedTranscriptFetch = nil
+      state.cancelSelectedTranscriptFetch()
       cancelSelected = true
     }
     let server = state.server
@@ -312,6 +313,7 @@ extension HomeFeature {
     var receipts: [(sessionID: String, idle: Int64)] = []
     var backups: [String: ReadBackup] = [:]
     for session in sessions {
+      if state.sessionDetail?.session?.id == session.id { state.sessionDetail?.awaitsInitialViewReceipt = false }
       if let idle = session.idleMilliseconds {
         backups[session.id] = state.readBackup(session, idle: idle)
         receipts.append((session.id, idle))

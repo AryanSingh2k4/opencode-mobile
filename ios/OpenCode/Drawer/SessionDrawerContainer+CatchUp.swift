@@ -40,6 +40,8 @@ extension SessionDrawerViewController {
       finishModeTransition()
     }
     if stage != nil, previous == nil {
+      notifyDrawerWillHide()
+      pageStack.finishTransition()
       keyboardHold.letGo()
       if isPresented {
         isPresented = false
@@ -581,13 +583,13 @@ extension SessionDrawerViewController {
 
   private static var returnFadeKey: String { "catch-up-return-fade" }
 
-  private func cancelPanInFlight() {
-    guard isPanInFlight else { return }
+  func cancelPanInFlight() {
+    guard isPanInFlight || panRecognizer?.state == .began || panRecognizer?.state == .changed else { return }
     isPanInFlight = false
     endReveal()
     ignoresPanUntilItEnds = true
-    panRecognizer.isEnabled = false
-    panRecognizer.isEnabled = true
+    panRecognizer?.isEnabled = false
+    panRecognizer?.isEnabled = true
   }
 
   /// Hand ownership from the full-screen morph to the card choreography.

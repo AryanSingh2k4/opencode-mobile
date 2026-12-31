@@ -36,6 +36,31 @@ extension AppFeatureTests {
     #expect(keychain.data(for: "console-account") == Data(#"{"accessToken":"again"}"#.utf8))
   }
 
+  /// A server a TestFlight build from before the update paired (v0.542–v0.547
+  /// wrote exactly this JSON, its pairing token as the password) restores
+  /// signed in, and its requests carry the same Basic credentials.
+  @Test
+  func aServerPairedByAnEarlierBuildStaysSignedIn() async throws {
+    let fixture = WireFixture { _ in .json(status: 200, body: #"{"data":{"ses_1":{"type":"busy"}}}"#) }
+    defer { fixture.close() }
+    let token = "1796621128.q3Jv0ZbP7m1fYx6c8yKXq4yB2r0w5c1t9sYvQm2oLhE"
+    let saved = #"{"url":"https:\/\/\#(fixture.host)","username":"opencode","password":"\#(token)","alternateURLs":["http:\/\/192.168.1.20:4096"],"name":"Studio","headers":[]}"#
+    let keychain = KeychainStorage.inMemory()
+    keychain.set(Data(saved.utf8), for: "saved-server")
+    keychain.set(Data("[\(saved)]".utf8), for: "saved-servers")
+
+    let state = withDependencies { $0.keychainStorage = keychain } operation: { AppFeature.State() }
+    let server = try #require(state.home?.server)
+    #expect(state.savedServers == [server])
+    #expect(server.password == token)
+    #expect(server.name == "Studio")
+
+    #expect(try await OpenCodeClient.requestIsSessionActive(server, sessionID: "ses_1"))
+    let request = try #require(fixture.requests.first)
+    #expect(request.route == "GET /api/session/active")
+    #expect(request.headers["Authorization"] == "Basic " + Data("opencode:\(token)".utf8).base64EncodedString())
+  }
+
   /// The voice orb is Wisp's alone: a saved orb style is dropped at launch.
   @Test
   func aSavedOrbStyleIsDropped() async {
@@ -50,58 +75,6 @@ extension AppFeatureTests {
 
     await store.send(.task)
     #expect(defaults.object(forKey: AppFeature.retiredOrbStyleKey) == nil)
-  }
-
-  /// Agent Selection left All Experiments. The first launch after turns off
-  /// the agent chip All turned on, and keeps one the person turned on: with
-  /// All off, or on before All (saved on).
-  @Test(arguments: [(true, false), (false, false), (true, true)])
-  func agentSelectionLeavesAllExperiments(all: Bool, savedBeforeAll: Bool) async {
-    let staysOn = !all || savedBeforeAll
-    let suite = "agent-selection-left-all-\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
-    defaults.set(all, forKey: "experimental-all")
-    defaults.set(true, forKey: "experimental-agent-selection")
-    defaults.set(true, forKey: "experimental-hide-models")
-    if all {
-      defaults.set(savedBeforeAll, forKey: "experimental-all-saved-agent-selection")
-      defaults.set(false, forKey: "experimental-all-saved-hide-models")
-    }
-    let store = TestStore(initialState: AppFeature.State()) { AppFeature() } withDependencies: {
-      $0.defaultAppStorage = defaults
-      $0.keychainStorage = .inMemory()
-    }
-
-    await store.send(.task)
-    #expect(defaults.bool(forKey: "experimental-agent-selection") == staysOn)
-    #expect(defaults.bool(forKey: "experimental-all") == all, "All Experiments stays as it was")
-    #expect(defaults.bool(forKey: "experimental-hide-models"), "other experiments stay on")
-    #expect(defaults.object(forKey: "experimental-all-saved-agent-selection") == nil, "All no longer reads it")
-    #expect(defaults.bool(forKey: "agent-selection-left-all"))
-  }
-
-  /// It runs once: turning the agent chip back on by hand while All is on
-  /// keeps it on at the next launch.
-  @Test
-  func agentSelectionLeavesAllExperimentsOnce() async {
-    let suite = "agent-selection-left-all-once-\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
-    defaults.set(true, forKey: "experimental-all")
-    defaults.set(true, forKey: "experimental-agent-selection")
-    defaults.set(false, forKey: "experimental-all-saved-agent-selection")
-    let store = TestStore(initialState: AppFeature.State()) { AppFeature() } withDependencies: {
-      $0.defaultAppStorage = defaults
-      $0.keychainStorage = .inMemory()
-    }
-
-    await store.send(.task)
-    #expect(!defaults.bool(forKey: "experimental-agent-selection"))
-
-    defaults.set(true, forKey: "experimental-agent-selection")
-    await store.send(.task)
-    #expect(defaults.bool(forKey: "experimental-agent-selection"), "turned on deliberately, it stays")
   }
 
   /// With the divider off, earlier builds stopped saving seen watermarks. The

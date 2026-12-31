@@ -66,6 +66,13 @@ final class SessionScrollEdgeBridge {
   /// motions on the live collection view.
   @ObservationIgnored var onToggleSampleDisclosure: (() -> Void)?
   @ObservationIgnored var onScrollUpForJump: (() -> Void)?
+  /// Clears the rows for a session about to take their place (`SessionOpening`), or puts them back.
+  @ObservationIgnored var onHideRows: ((Bool) -> Void)?
+  /// The rows belong to a session just tapped (`SessionOpening`): the screen still on the old one hands none over.
+  @ObservationIgnored var holdsRows = false
+  /// Shows another session's rows ahead of the screen that will hand them over again, or restores the current
+  /// session's rows with its own `send` closure.
+  @ObservationIgnored var onShowRows: ((TranscriptListViewController.Configuration, ((SessionFeature.Action) -> Void)?) -> Void)?
   /// A vertical drag on a control floating over the transcript, which the
   /// transcript scrolls with (`passesDragsToTranscript`).
   @ObservationIgnored var onBorrowedDrag: ((TranscriptListViewController.BorrowedDragEvent) -> Void)?
@@ -152,11 +159,17 @@ struct TranscriptListView: UIViewControllerRepresentable {
   var layoutTuning = TranscriptTunables.layoutSnapshot()
 
   /// Deferred: the controller reports during layout, when SwiftUI state
-  /// must not change.
-  private var setShowsJumpButton: (Bool) -> Void {
-    let bridge = scrollEdgeBridge
-    return { value in
-      DispatchQueue.main.async {
+  /// must not change. Guarded by `sessionChangeGeneration` so a callback queued
+  /// for an outgoing session never lands on the incoming one.
+  static func jumpButtonUpdater(
+    for controller: TranscriptListViewController,
+    bridge: SessionScrollEdgeBridge
+  ) -> (Bool) -> Void {
+    { [weak controller] value in
+      guard let controller else { return }
+      let generation = controller.sessionChangeGeneration
+      DispatchQueue.main.async { [weak controller] in
+        guard controller?.sessionChangeGeneration == generation else { return }
         bridge.setShowsJumpButton(value)
       }
     }
@@ -170,18 +183,20 @@ struct TranscriptListView: UIViewControllerRepresentable {
       top: top,
       reduceMotion: context.environment.accessibilityReduceMotion,
       layoutTuning: layoutTuning,
-      setShowsJumpButton: setShowsJumpButton,
+      setShowsJumpButton: { _ in },
       dismissKeyboard: dismissKeyboard,
       onPreviewImage: onPreviewImage,
       send: send
     )
+    controller.setShowsJumpButton = Self.jumpButtonUpdater(for: controller, bridge: scrollEdgeBridge)
     controller.lastJumpRequest = jumpRequest
     controller.onOpenFile = onOpenFile
     return controller
   }
 
   func updateUIViewController(_ controller: TranscriptListViewController, context: Context) {
-    controller.setShowsJumpButton = setShowsJumpButton
+    guard !scrollEdgeBridge.holdsRows else { return }
+    controller.setShowsJumpButton = Self.jumpButtonUpdater(for: controller, bridge: scrollEdgeBridge)
     controller.onPreviewImage = onPreviewImage
     controller.onOpenFile = onOpenFile
     controller.send = send
@@ -193,6 +208,7 @@ struct TranscriptListView: UIViewControllerRepresentable {
       layoutTuning: layoutTuning,
       jumpRequest: jumpRequest
     )
+    controller.releaseHeldActions()
   }
 }
 

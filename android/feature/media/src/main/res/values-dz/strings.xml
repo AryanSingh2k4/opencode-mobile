@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">སྔོན་ལྟ་སྟོན།</string>
     <string name="media_file_show_source_description">འབྱུང་ཁུངས་སྟོན།</string>
+    <string name="media_file_markdown_too_large">འབྱུང་ཁུངས་སྟོན་དོ། ཡིག་སྣོད་འདི་སྔོན་ལྟ་འབད་ནི་ལུ་སྦོམ་དྲགས་ཡང་ན་རྙོག་འཛིང་ཆེ་དྲགས་པས།</string>
     <string name="media_file_unwrap_lines_description">གྲལ་ཐིག་མ་བལྟབ།</string>
     <string name="media_file_wrap_lines_description">གྲལ་ཐིག་བལྟབ།</string>
     <string name="media_file_start_pip_description">པར་ནང་པར་འགོ་བཙུགས།</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">བགོ་བཤའ་རྐྱབ་ནི་ལུ་ཕབ་ལེན་འབད་དོ།</string>
     <string name="media_file_confirm_large_message">ཡིག་སྣོད་འདི་ %1$s ཨིན། ཐབས་འཕྲུལ་འདི་ནང་བལྟ་ནི་ལུ་ཕབ་ལེན་འབད་ནི་ཨིན་ན?</string>
     <string name="media_file_download">ཕབ་ལེན་འབད།</string>
+    <string name="media_file_save_to_downloads">ཕབ་ལེན་ཚུ་ནང་སྲུང་སྐྱོབས་འབད།</string>
+    <string name="media_file_saved_to_downloads">ཕབ་ལེན་ཚུ་ནང་བསྲུངས་ཡོདཔ།</string>
+    <string name="media_file_save_failed">ཡིག་སྣོད་འདི་ཕབ་ལེན་ཚུ་ནང་སྲུང་སྐྱོབས་འབད་མ་ཚུགས།</string>
     <string name="media_file_open_in_another_app">གློག་རིམ་གཞན་ནང་ཁ་ཕྱེ།</string>
     <string name="media_file_no_app_message">ཐབས་འཕྲུལ་འདི་ནང་ཡིག་སྣོད་འདི་ཁ་ཕྱེ་ཚུགས་པའི་གློག་རིམ་མེད། སྲུང་བཞག་འབད་ནི་ཡང་ན་གཞན་ཁར་གཏང་ནི་ལུ་བགོ་བཤའ་རྐྱབས།</string>
     <string name="media_file_pdf_page_description">ཤོག་ངོས་ %2$d ལས་ %1$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">སར་བར་གྱིས་རེ་བ་མེད་པའི་ལན་གསལ་ཅིག་བཏང་ནུག།</string>
     <string name="media_file_error_over_limit">ཡིག་སྣོད་འདི་ཕབ་ལེན་གྱི་ཚད་ལས་བརྒལ་ཡོདཔ།</string>
     <string name="media_file_error_size_unknown">སར་བར་གྱིས་མཉམ་སྦྲགས་ཀྱི་ཚད་མ་སླབ་པས།</string>
+    <string name="media_file_error_cancelled">ཕབ་ལེན་ཆ་མེད་བཏང་ཡོདཔ།</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">ཕབ་ལེན་ཚུ།</string>
     <string name="media_file_downloading">ཕབ་ལེན་འབད་དོ…</string>
     <string name="media_file_downloading_size">%1$s ཕབ་ལེན་འབད་དོ།</string>
     <string name="media_file_downloading_progress">%2$s ལས་ %1$s ཕབ་ལེན་འབད་དོ།</string>
@@ -102,6 +108,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">%1$s ཁ་ཕྱེ།</string>
+    <string name="media_inline_audio_error">སྒྲ་གཏང་མ་ཚུགས།</string>
+    <string name="media_inline_audio_format">སྒྲ།</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">ལཱ་ཡུན་ལུ་ལོག་འགྱོ།</string>

@@ -47,9 +47,11 @@ final class DrawerLiftedRow {
     view.apply(lift: lift.value)
   }
 
+  nonisolated deinit {}  // swiftlang/swift#88036; see ConnectionMonitor
+
   /// The finger moved: the row goes exactly there, no spring.
   func follow(_ finger: CGPoint, at time: CFTimeInterval) {
-    guard !isLanding else { return }
+    guard !isLanding, finger.x.isFinite, finger.y.isFinite else { return }
     let center = CGPoint(x: finger.x + grab.x, y: finger.y + grab.y)
     if view.center != center { view.center = center }
     x.value = center.x
@@ -64,9 +66,10 @@ final class DrawerLiftedRow {
   func beginLanding(toward target: CGPoint) {
     guard !isLanding else { return }
     isLanding = true
+    let safeTarget = target.x.isFinite && target.y.isFinite ? target : view.center
     let velocity = releaseVelocity
-    x = SpringSolver(.release, value: view.center.x, velocity: velocity.dx, target: target.x, reduceMotion: reducedMotion, positionEpsilon: 0.3, velocityEpsilon: 12)
-    y = SpringSolver(.release, value: view.center.y, velocity: velocity.dy, target: target.y, reduceMotion: reducedMotion, positionEpsilon: 0.3, velocityEpsilon: 12)
+    x = SpringSolver(.release, value: view.center.x, velocity: velocity.dx, target: safeTarget.x, reduceMotion: reducedMotion, positionEpsilon: 0.3, velocityEpsilon: 12)
+    y = SpringSolver(.release, value: view.center.y, velocity: velocity.dy, target: safeTarget.y, reduceMotion: reducedMotion, positionEpsilon: 0.3, velocityEpsilon: 12)
     lift.retarget(to: 0, role: .microIn, .exit, reduceMotion: reducedMotion)
   }
 
@@ -76,7 +79,7 @@ final class DrawerLiftedRow {
     lift.step(dt: dt)
     view.apply(lift: lift.value)
     guard isLanding else { return false }
-    if let target {
+    if let target, target.x.isFinite, target.y.isFinite {
       x.retarget(to: target.x)
       y.retarget(to: target.y)
     }

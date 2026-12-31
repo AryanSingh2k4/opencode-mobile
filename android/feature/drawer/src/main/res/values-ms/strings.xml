@@ -21,6 +21,12 @@
     <string name="drawer_new_session">Sesi baharu</string>
     <string name="drawer_start_voice_call_description">Mulakan panggilan suara</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Sesi</string>
+    <string name="drawer_shortcut_search">Cari sesi</string>
+    <string name="drawer_shortcut_previous">Sesi sebelumnya</string>
+    <string name="drawer_shortcut_next">Sesi seterusnya</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Diarkibkan</string>
     <string name="drawer_archived_search_placeholder">Cari dalam arkib</string>
@@ -37,7 +43,6 @@
     <string name="drawer_mark_as_unread">Tandakan sebagai belum dibaca</string>
     <string name="drawer_mute">Senyapkan</string>
     <string name="drawer_unmute">Nyahsenyap</string>
-    <string name="drawer_hide">Sembunyi</string>
     <string name="drawer_unhide">Nyahsembunyi</string>
     <string name="drawer_move_up">Alih ke atas</string>
     <string name="drawer_move_down">Alih ke bawah</string>
@@ -137,6 +142,7 @@
     <plurals name="drawer_delete_sessions_error">
         <item quantity="other">Tidak dapat memadam %1$d sesi</item>
     </plurals>
+    <string name="drawer_rename_session_error">Tidak dapat menukar nama “%1$s”</string>
     <string name="drawer_archive_error">Tidak dapat mengarkibkan “%1$s”</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="other">Tidak dapat mengarkibkan %1$d sesi</item>

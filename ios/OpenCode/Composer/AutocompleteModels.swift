@@ -14,23 +14,27 @@ nonisolated struct OpenCodeAutocompleteAgent: Equatable, Hashable, Codable, Send
   var description: String?
   var mode: String = "subagent"
   var hidden: Bool = false
+  /// The model the person's config gives this agent.
+  var model: OpenCodeModelRef?
 
   init(
     id: String? = nil,
     name: String,
     description: String? = nil,
     mode: String = "subagent",
-    hidden: Bool = false
+    hidden: Bool = false,
+    model: OpenCodeModelRef? = nil
   ) {
     self.id = id ?? name
     self.name = name
     self.description = description
     self.mode = mode
     self.hidden = hidden
+    self.model = model
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, name, description, mode, hidden
+    case id, name, description, mode, hidden, model
   }
 
   init(from decoder: any Decoder) throws {
@@ -43,6 +47,8 @@ nonisolated struct OpenCodeAutocompleteAgent: Equatable, Hashable, Codable, Send
     self.description = try container.decodeIfPresent(String.self, forKey: .description)
     self.mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? "subagent"
     self.hidden = try container.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+    // A model this app can't read never costs the whole list.
+    self.model = try? container.decodeIfPresent(OpenCodeModelRef.self, forKey: .model)
   }
 }
 
@@ -51,6 +57,9 @@ nonisolated struct OpenCodeAutocompleteCommand: Equatable, Hashable, Codable, Se
   var id: String { name }
   var name: String
   var description: String?
+
+  /// `/btw`: the app answers it itself, so the server doesn't list it.
+  static let sideQuestion = Self(name: "btw", description: "Ask a side question")
 }
 
 /// A file returned by `GET /api/fs/find`.
@@ -162,6 +171,14 @@ nonisolated struct OpenCodeAutocompleteMentions: Equatable, Hashable, Codable, S
   var isEmpty: Bool {
     files.isEmpty && agents.isEmpty && skills.isEmpty
   }
+}
+
+/// A one-shot question (`OpenCodeClient.generate`).
+nonisolated struct OpenCodeGeneration: Equatable, Sendable {
+  var text: String
+  var attachments: [OpenCodeOutgoingAttachment] = []
+  var mentions = OpenCodeAutocompleteMentions()
+  var quotes: [OpenCodeQuote] = []
 }
 
 /// Task-local mentions folded into `OpenCodeClient.promptBody` alongside `PromptPageContext`.
@@ -351,13 +368,34 @@ nonisolated struct AutocompleteTrigger: Equatable, Hashable, Sendable {
     NSRange(location: utf16Start, length: max(0, utf16End - utf16Start))
   }
 
+  static let maxTriggerScanUTF16 = 512
+
   fileprivate static func isWhitespaceUTF16(_ unit: unichar) -> Bool {
-    UnicodeScalar(unit).map(CharacterSet.whitespacesAndNewlines.contains) ?? false
+    if unit < 0x80 {
+      return unit == 0x20 || unit == 0x0A || unit == 0x09 || unit == 0x0D || unit == 0x0B || unit == 0x0C
+    }
+    return UnicodeScalar(unit).map(CharacterSet.whitespacesAndNewlines.contains) ?? false
   }
 
-  private static let openMentionPattern = try! NSRegularExpression(
-    pattern: #"(?:^|\s)@((?:[^\s@]+(?: [^\s@]+)* ?)?)\z"#
-  )
+  private static func isValidOpenMentionQuery(in ns: NSString, start: Int, end: Int) -> Bool {
+    guard start <= end else { return false }
+    var previousWasSpace = true
+    var index = start
+    while index < end {
+      let ch = ns.character(at: index)
+      if ch == 0x40 { return false }
+      if ch == 0x20 {
+        if previousWasSpace { return false }
+        previousWasSpace = true
+      } else if isWhitespaceUTF16(ch) {
+        return false
+      } else {
+        previousWasSpace = false
+      }
+      index += 1
+    }
+    return true
+  }
 
   /// Detects an active `@` (at word start) or `/` (at message start) trigger at
   /// the end of `draft` (or at `caretUTF16Offset` when provided), ignoring
@@ -382,12 +420,18 @@ nonisolated struct AutocompleteTrigger: Equatable, Hashable, Sendable {
       return nil
     }
 
-    let prefix = ns.substring(to: limit)
-
     // 1. `/` at the very start of the message (no chips before it, no whitespace, no second `/`).
-    if chipRanges.isEmpty, prefix.hasPrefix("/") {
-      let body = String(prefix.dropFirst())
-      if !body.contains(where: { $0.isWhitespace || $0 == "/" }) {
+    if chipRanges.isEmpty, ns.character(at: 0) == 0x2F, limit <= Self.maxTriggerScanUTF16 {
+      var isSingleSlashToken = true
+      for idx in 1..<limit {
+        let ch = ns.character(at: idx)
+        if ch == 0x2F || isWhitespaceUTF16(ch) {
+          isSingleSlashToken = false
+          break
+        }
+      }
+      if isSingleSlashToken {
+        let body = limit > 1 ? ns.substring(with: NSRange(location: 1, length: limit - 1)) : ""
         return AutocompleteTrigger(
           mode: .command,
           query: body,
@@ -396,32 +440,37 @@ nonisolated struct AutocompleteTrigger: Equatable, Hashable, Sendable {
           utf16End: limit
         )
       }
-      return nil
     }
 
     // 2. `@` at a word start (start of message or preceded by whitespace) with no
     // whitespace or second `@` after it. An open mention keeps single spaces so
     // multi-word session titles stay searchable (desktop's `inputChanged`).
     if let openMentionKey,
-       let match = openMentionPattern.firstMatch(in: prefix, range: NSRange(location: 0, length: (prefix as NSString).length)) {
-      let queryRange = match.range(at: 1)
-      let atIndex = queryRange.location - 1
-      let candidateRange = NSRange(location: atIndex, length: max(0, limit - atIndex))
-      if "at:\(atIndex)" == openMentionKey,
-         !chipRanges.contains(where: { NSIntersectionRange(candidateRange, $0.range).length > 0 }) {
+       openMentionKey.hasPrefix("at:"),
+       let atIndex = Int(openMentionKey.dropFirst(3)),
+       atIndex >= 0,
+       atIndex < limit,
+       limit - atIndex <= Self.maxTriggerScanUTF16,
+       ns.character(at: atIndex) == 0x40,
+       atIndex == 0 || isWhitespaceUTF16(ns.character(at: atIndex - 1)),
+       isValidOpenMentionQuery(in: ns, start: atIndex + 1, end: limit) {
+      let candidateRange = NSRange(location: atIndex, length: limit - atIndex)
+      if !chipRanges.contains(where: { NSIntersectionRange(candidateRange, $0.range).length > 0 }) {
+        let query = ns.substring(with: NSRange(location: atIndex + 1, length: limit - atIndex - 1))
         return AutocompleteTrigger(
           mode: .mention,
-          query: (prefix as NSString).substring(with: queryRange),
-          key: "at:\(atIndex)",
+          query: query,
+          key: openMentionKey,
           utf16Start: atIndex,
           utf16End: limit
         )
       }
     }
-    let prefixNS = prefix as NSString
-    var scan = prefixNS.length
-    while scan > 0 {
-      let ch = prefixNS.character(at: scan - 1)
+
+    let floor = max(0, limit - Self.maxTriggerScanUTF16)
+    var scan = limit
+    while scan > floor {
+      let ch = ns.character(at: scan - 1)
       if isWhitespaceUTF16(ch) {
         return nil
       }
@@ -431,9 +480,9 @@ nonisolated struct AutocompleteTrigger: Equatable, Hashable, Sendable {
         guard !chipRanges.contains(where: { NSIntersectionRange(candidateRange, $0.range).length > 0 }) else {
           return nil
         }
-        let isWordStart = atIndex == 0 || isWhitespaceUTF16(prefixNS.character(at: atIndex - 1))
+        let isWordStart = atIndex == 0 || isWhitespaceUTF16(ns.character(at: atIndex - 1))
         guard isWordStart else { return nil }
-        let query = prefixNS.substring(from: scan)
+        let query = ns.substring(with: NSRange(location: scan, length: limit - scan))
         guard !query.contains("@") else { return nil }
         return AutocompleteTrigger(
           mode: .mention,
@@ -592,7 +641,10 @@ nonisolated enum AutocompleteFuzzy {
     let pool: [AutocompleteItem]
     switch mode {
     case .command:
-      pool = commands.map(AutocompleteItem.command)
+      let sideQuestion = OpenCodeAutocompleteCommand.sideQuestion
+      pool = commands.isEmpty
+        ? []
+        : ([sideQuestion] + commands.filter { $0.name != sideQuestion.name }).map(AutocompleteItem.command)
     case .mention:
       pool = skills.map(AutocompleteItem.skill)
         + agents.filter { !$0.hidden && $0.mode != "primary" }.map(AutocompleteItem.agent)

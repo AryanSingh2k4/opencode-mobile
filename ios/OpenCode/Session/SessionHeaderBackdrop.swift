@@ -11,8 +11,11 @@ struct SessionHeaderBackdrop: View {
   let bridge: SessionScrollEdgeBridge
 
   var body: some View {
-    GeometryReader { _ in
-      let safeTop = bridge.topSafeArea
+    GeometryReader { proxy in
+      let insetTop = proxy.safeAreaInsets.top
+      let safeTop = bridge.topSafeArea > 0 ? bridge.topSafeArea : insetTop
+      ZStack(alignment: .top) {
+      #if !APP_STORE
       if let appBlur {
         // Revealed by radius, not opacity: a translucent blur view draws wrong.
         SessionHeaderAppBlur(
@@ -22,6 +25,7 @@ struct SessionHeaderBackdrop: View {
         )
         .frame(height: max(safeTop + max(appBlur.fadeStart, appBlur.fadeEnd), 0))
       }
+      #endif
       if let backdrop {
         ZStack {
           if let blur = backdrop.blur {
@@ -40,13 +44,15 @@ struct SessionHeaderBackdrop: View {
         .frame(height: safeTop + backdrop.fadeEnd)
         .opacity(backdrop.revealed(scrolled: bridge.scrolledUnderHeader))
       }
+      }
+      .offset(y: -insetTop)
     }
-    .ignoresSafeArea(edges: .top)
     .allowsHitTesting(false)
     .accessibilityHidden(true)
   }
 }
 
+#if !APP_STORE
 /// A progressive blur for iOS 26, where the system edge doesn't reach the
 /// header: one Core Animation `variableBlur` filter, full down to `fadeStart`
 /// and gone at `fadeEnd`, like the soft edge iOS 27 draws. It blurs without a
@@ -76,6 +82,7 @@ private struct SessionHeaderAppBlur: UIViewRepresentable {
     )
   }
 }
+#endif
 
 /// A backdrop blur whose radius follows a mask: `strengths` run top to bottom,
 /// 1 at the full radius, 0 unblurred.

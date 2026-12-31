@@ -189,7 +189,7 @@ struct RequestAnswerTests {
     let store = TestStore(initialState: initial) { SessionFeature() } withDependencies: {
       $0.uuid = .incrementing
       $0.openCodeClient.sendPrompt = { _, _, text, _, _, _, _ in sent.withValue { $0.append(text) } }
-      $0.openCodeClient.waitForIdle = { _, _ in }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.idleNow
       $0.openCodeClient.getSession = { _, _ in self.session }
       $0.openCodeClient.transcript = { _, _, _ in [] }
       $0.openCodeClient.pendingInputs = { _, _ in [] }
@@ -529,7 +529,7 @@ struct RequestAnswerTests {
     let store = TestStore(initialState: initial) { SessionFeature() } withDependencies: {
       $0.uuid = .incrementing
       $0.openCodeClient.sendPrompt = { _, _, text, _, _, _, _ in sent.withValue { $0.append(text) } }
-      $0.openCodeClient.waitForIdle = { _, _ in }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.idleNow
       $0.openCodeClient.getSession = { _, _ in self.session }
       $0.openCodeClient.transcript = { _, _, _ in [] }
       $0.openCodeClient.pendingInputs = { _, _ in [] }
@@ -964,7 +964,7 @@ struct RequestAnswerTests {
       $0.openCodeClient.modelCatalog = { _, _ in .init(models: []) }
       $0.openCodeClient.familyPendingRequests = { _, _, _ in .init(permissions: [shell], forms: []) }
       $0.dictation.prepare = {}
-      $0.dictation.begin = { 0 }
+      $0.dictation.begin = { _ in 0 }
       $0.dictation.start = { _ in AsyncThrowingStream { _ in } }
       $0.dictation.stop = { _ in }
       $0.dictation.cancel = { _ in }

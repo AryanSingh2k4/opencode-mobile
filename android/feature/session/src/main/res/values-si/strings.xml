@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">ෂෙල් ප්‍රතිදානය පෙන්වන්න</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">ඉලක්කය පෙන්වන්න</string>
+    <string name="session_goal_capsule">ඉලක්කය</string>
     <string name="session_goal_following">ඉලක්කය අනුගමනය කරමින්</string>
     <string name="session_goal_paused">ඉලක්කය විරාම කර ඇත</string>
     <string name="session_goal_reached">ඉලක්කයට ළඟා විය</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">නොකියවූ</string>
     <string name="session_mute">නිහඬ කරන්න</string>
     <string name="session_muted">නිහඬ කළ</string>
+    <string name="session_open_at_launch">ආරම්භයේදී විවෘත කරන්න</string>
     <string name="session_compact">සංක්ෂිප්ත</string>
     <string name="session_fork">ෆෝක් කරන්න</string>
     <string name="session_toggle_on_description">සක්‍රියයි</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">ඡායාරූපය සම්පූර්ණ තිරයේ විවෘත කරන්න</string>
     <string name="session_attachment_image_description">රූප ඇමුණුම %1$d</string>
     <string name="session_attachment_video_description">වීඩියෝ ඇමුණුම %1$d</string>
+    <string name="session_attachment_video_file_description">වීඩියෝ ඇමුණුම %1$s</string>
+    <string name="session_attachment_open_video_label">වීඩියෝව පූර්ණ තිරයෙන් වාදනය කරන්න</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">ඔබේම පිළිතුර</string>
     <string name="session_answer_own_type_label">ඔබේම පිළිතුර ටයිප් කරන්න හෝ හඬින් කියන්න</string>
@@ -138,6 +142,7 @@
     <string name="session_message_placeholder">පණිවිඩය</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">ප්‍රධාන සැසිය වෙත ආපසු</string>
+    <string name="session_subagent_main_session">ප්‍රධාන සැසිය</string>
     <string name="session_header_open_from_catch_up_label">සැසිය විවෘත කර අලුත් දේ බැලීමෙන් ඉවත් වන්න</string>
     <string name="session_header_show_details_label">සැසි විස්තර පෙන්වන්න</string>
     <string name="session_header_idle_description">නිෂ්ක්‍රීයයි</string>
@@ -166,9 +171,8 @@
     <string name="session_shell_load_earlier">පෙර දේ පූරණය කරන්න</string>
     <string name="session_shell_output_unavailable_title">ප්‍රතිදානය නොමැත</string>
     <string name="session_shell_output_unavailable_message">මෙම ෂෙල් ප්‍රතිදානය තවදුරටත් සේවාදායකයේ නැත.</string>
-    <string name="session_shell_no_output_yet_title">තවම ප්‍රතිදානයක් නැත</string>
     <string name="session_shell_no_output_title">ප්‍රතිදානයක් නැත</string>
-    <string name="session_shell_no_output_yet_message">විධානයෙන් ප්‍රතිදානය ලැබෙන විට මෙහි පෙන්වයි.</string>
+    <string name="session_shell_waiting_for_output">ප්‍රතිදානය සඳහා රැඳී සිටිමින්…</string>
     <string name="session_shell_status_stopping">නවත්වමින්…</string>
     <string name="session_shell_status_unavailable">ලබාගත නොහැකියි</string>
     <string name="session_shell_status_interrupted">බාධා කළා</string>
@@ -221,6 +225,10 @@
         <item quantity="one">ස්ක්‍රිප්ට් %1$dක්</item>
         <item quantity="other">ස්ක්‍රිප්ට් %1$dක්</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="one">පසුබිම් කාර්ය %1$dක්</item>
+        <item quantity="other">පසුබිම් කාර්ය %1$dක්</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">තත් %1$d</string>
     <string name="session_background_work_elapsed_minutes">මිනි %1$d තත් %2$s</string>
@@ -239,6 +247,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">%1$s වෙත නැවත සම්බන්ධ වෙමින්…</string>
+    <string name="session_call_reconnecting">නැවත සම්බන්ධ වෙමින්…</string>
     <string name="session_server_connect_failed">%1$s වෙත සම්බන්ධ වීමට නොහැකි විය</string>
     <string name="session_server_sign_in_failed">%1$s වෙත පිවිසීමට නොහැකි විය</string>
     <string name="session_server_pair_again">නැවත යුගල කරන්න</string>
@@ -268,6 +277,7 @@
     <string name="session_undo_message_failed">පණිවිඩය අහෝසි කිරීමට නොහැකි විය: %1$s</string>
     <string name="session_revert_failed">ප්‍රතිවර්තනය කිරීමට නොහැකි විය</string>
     <string name="session_revert_failed_details">ප්‍රතිවර්තනය කිරීමට නොහැකි විය: %1$s</string>
+    <string name="session_request_reply_refused">සේවාදායකය මෙම පිළිතුර ප්‍රතික්ෂේප කළා</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">සැසිය නැවත නම් කිරීමට නොහැකි විය</string>
@@ -305,6 +315,9 @@
     <string name="session_starter_project_purpose">මේ ව්යාපෘතියෙන් මොකක්ද කරන්නේ?</string>
     <string name="session_starter_code_tour">කේතය ගැන කෙටි හැඳින්වීමක් දෙන්න</string>
     <string name="session_starter_recent_changes">මෑතකදී මෙහි වෙනස් වුණේ මොනවාද?</string>
+    <string name="session_starter_get_set_up">OpenCode සකසා ගැනීමට මට උදව් කරන්න</string>
+    <string name="session_starter_what_can_you_do">ඔබට මට උදව් කළ හැක්කේ මොනවාටද?</string>
+    <string name="session_starter_organize_plan">ලැයිස්තුවක් හෝ සැලැස්මක් සංවිධානය කිරීමට මට උදව් කරන්න</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">ප්‍රතිදානය නැවුම් කිරීමට නොහැකි විය</string>

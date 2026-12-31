@@ -7,6 +7,7 @@ import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.diagnostics.LabMarks
 import ai.opencode.core.log.AppLog
 import ai.opencode.core.sharing.SharedKeys
+import ai.opencode.core.sharing.OpenAtLaunch
 import ai.opencode.core.sharing.SharedStore
 import ai.opencode.core.sharing.shared
 import ai.opencode.core.store.Effect
@@ -26,8 +27,10 @@ import ai.opencode.feature.voice.VoiceSessionBoard
 import ai.opencode.feature.voice.VoiceSessionBoardClient
 import ai.opencode.server.OpenCodeClient
 import ai.opencode.server.OpenCodeServerEvent
+import ai.opencode.server.OpenCodeServer
 import ai.opencode.server.ServerLinkClient
 import ai.opencode.server.TranscriptCachePersistence
+import ai.opencode.server.model.OpenCodeProject
 import ai.opencode.server.model.OpenCodeSession
 import ai.opencode.server.model.SessionActivity
 import ai.opencode.server.model.keepingFirstPrompts
@@ -114,6 +117,7 @@ internal fun HomeFeature.reduceConnection(state: State, action: Action): HomeRed
             s,
             Effect.merge(
                 Effect.send(Action.ServerEvent(OpenCodeServerEvent.Connected)),
+                readingDefaultDirectory(server),
                 sendToDetail(s, SessionFeature.Action.EventStreamConnected(server)),
                 forwardToSubagents(s, SessionFeature.Action.EventStreamConnected(server)),
                 registerForPush(server),
@@ -174,6 +178,9 @@ internal fun HomeFeature.reduceConnection(state: State, action: Action): HomeRed
     Action.ReconnectingGraceElapsed, is Action.OfflineGraceElapsed -> Reduced(state)
 
     is Action.SnapshotRefreshed -> snapshotRefreshed(state, action)
+
+    is Action.DefaultDirectoryLoaded ->
+        Reduced(if (state.defaultDirectory == action.directory) state else state.copy(defaultDirectory = action.directory))
 
     is Action.ActiveAncestryResolved -> activeAncestryResolved(state, action.parents)
 
@@ -306,7 +313,10 @@ private fun HomeFeature.snapshotRefreshed(state: State, action: Action.SnapshotR
         // offer; refresh its choices as the list arrives so the Project picker is never empty on a
         // live server.
         val recents = s.projectsByRecency
-        s = s.updatingDetail { it.copy(projects = recents, draftProject = it.draftProject ?: recents.firstOrNull()) }
+        val start = s.newSessionDirectory
+        s = s.updatingDetail {
+            it.copy(projects = recents, draftProject = it.draftProject ?: start?.let { dir -> OpenCodeProject.folder(dir, recents) } ?: recents.firstOrNull())
+        }
     } else if (s.sessionDetail != null && s.sessionDetail?.projects != s.projects) {
         // A session finds its project's folder here (Move to).
         val projects = s.projects
@@ -597,9 +607,9 @@ internal fun State.appLeft(at: Instant): State {
 }
 
 /**
- * Back from the background: after [HomeFeature.newSessionAfterAway], a session on screen gives way
- * to a new one. A live call or recording keeps its screen, and anything opened on the way back (a
- * notification, a link) wins.
+ * Back from the background: after [HomeFeature.newSessionAfterAway], the screen gives way to what
+ * Open at Launch asks for: the chosen session, or a new one under New Session. A live call or
+ * recording keeps its screen, and anything opened on the way back (a notification, a link) wins.
  */
 internal fun State.returnedToApp(now: Instant): State {
     if (isWindowLocal) return this
@@ -611,10 +621,18 @@ internal fun State.returnedToApp(now: Instant): State {
     if (leftGeneration != detailGeneration) return s
     if (selectedTranscriptFetch != null || pendingSubagentPush != null) return s
     val detail = sessionDetail ?: return s
-    if (detail.isDraft || detail.voice?.phase?.isTerminal == false || detail.carriedDictation != null) return s
+    if (detail.voice?.phase?.isTerminal == false || detail.carriedDictation != null) return s
     if (subagentStack.any { it.carriedDictation != null }) return s
+    val (checked, chosen) = s.checkingOpenAtLaunchSession()
+    if (chosen != null) {
+        // Already there, or words waiting in a new session: it stays.
+        if (detail.session?.id == chosen.id || (detail.isDraft && detail.hasPromptContent)) return checked
+        AppLog.app.info { "away ${Duration.between(leftAt, now).seconds}s opens the open at launch session" }
+        return checked.leavingCatchUp().openingAtLaunch(chosen, reason = "you came back after a while")
+    }
+    if (checked.openAtLaunch != OpenAtLaunch.NewSession || detail.isDraft) return checked
     AppLog.app.info { "away ${Duration.between(leftAt, now).seconds}s opens a new session" }
-    return s.leavingCatchUp().openingDraft(reason = "you came back after a while")
+    return checked.leavingCatchUp().openingDraft(reason = "you came back after a while")
 }
 
 internal fun State.forgettingAppLeft(): State {
@@ -622,4 +640,12 @@ internal fun State.forgettingAppLeft(): State {
     val appLeftAt = shared(SharedKeys.appLeftAt)
     if (appLeftAt.value != null) appLeftAt.set(null)
     return if (detailGenerationWhenLeft == null) this else copy(detailGenerationWhenLeft = null)
+}
+
+private fun readingDefaultDirectory(server: OpenCodeServer): Effect<Action> {
+    val client = dependency(OpenCodeClient)
+    return Effect.run { send ->
+        val directory = client.defaultDirectory(server)
+        if (directory != null) send(Action.DefaultDirectoryLoaded(directory))
+    }
 }

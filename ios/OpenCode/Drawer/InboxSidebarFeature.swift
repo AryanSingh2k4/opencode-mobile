@@ -76,7 +76,7 @@ struct InboxSidebarFeature {
         state.status.archivedIDs.remove(sessionID)
         guard let error else { return .none }
         AppLog.network.notice("Archive failed: \(error.logSummary)")
-        return failed(&state, "Couldn’t archive “\(title)”. \(error.message)")
+        return failed(&state, Self.errorMessage("Couldn’t archive “\(title)”", for: error))
 
       case .archiveErrorCleared:
         state.status.archiveError = nil
@@ -89,6 +89,12 @@ struct InboxSidebarFeature {
         return reduceSelection(into: &state, action: action)
       }
     }
+  }
+
+  /// Combines a “Couldn’t …” summary with `error`'s detail when safe to show.
+  nonisolated static func errorMessage(_ summary: String, for error: OpenCodeClientError) -> String {
+    guard let detail = ServerConnectionNotice.sanitizedDetail(error.message) else { return summary }
+    return "\(summary). \(detail)"
   }
 
   /// Shows `message` over the list for a few seconds.
@@ -115,7 +121,8 @@ nonisolated struct InboxSidebarRow: Equatable, Identifiable, Sendable {
 
   var id: String
   var title: String
-  var project: String?
+  var project: String? { resolvedProject?.name }
+  var resolvedProject: OpenCodeProject? = nil
   var line: Line
   var unread: Bool
   var updatedAt: Date
@@ -146,33 +153,50 @@ extension HomeFeature.State {
     set { inboxSidebarStatus = newValue.status }
   }
 
+  /// Every listed session except archived ones, in Inbox Sidebar order:
+  /// Needs your input first, then unread, then most recent.
+  /// Lightweight — avoids reading cached transcripts or resolving projects.
+  func inboxSidebarOrderedSessions(status: StatusSnapshot? = nil) -> [OpenCodeSession] {
+    let status = status ?? statusSnapshot()
+    return inboxSidebarSessions()
+      .map { session in
+        (
+          session: session,
+          needsInput: status.indicator(for: session) == .attention,
+          unread: status.isUnread(session) && !status.isMuted(session.id)
+        )
+      }
+      .sorted { a, b in
+        if a.needsInput != b.needsInput { return a.needsInput }
+        if a.unread != b.unread { return a.unread }
+        return a.session.updatedAt > b.session.updatedAt
+      }
+      .map(\.session)
+  }
+
   /// Every listed session except archived ones: Needs your input first, then
   /// unread, then most recent.
   func inboxSidebarRows() -> [InboxSidebarRow] {
     let status = statusSnapshot()
-    let rows = inboxSidebarSessions().map { session -> InboxSidebarRow in
+    let projectLookup = OpenCodeProject.Lookup(projects)
+    return inboxSidebarOrderedSessions(status: status).map { session -> InboxSidebarRow in
       let indicator = status.indicator(for: session)
       let line: InboxSidebarRow.Line = switch indicator {
       case .attention: .needsInput
       case .running: .working
-      case .unread, .none:
+      case .failed, .unread, .none:
         cachedTranscriptItems(for: session).flatMap(InboxSidebarRow.replySnippet).map { .reply($0) } ?? .none
       }
-      let project = OpenCodeProject.resolved(for: session, in: projects).name
+      let resolved = projectLookup.resolved(for: session)
+      let project = resolved.name
       return InboxSidebarRow(
         id: session.id,
         title: session.title,
-        project: project.isEmpty ? nil : project,
+        resolvedProject: project.isEmpty ? nil : resolved,
         line: line,
         unread: status.isUnread(session) && !status.isMuted(session.id),
         updatedAt: session.updatedAt
       )
-    }
-    return rows.sorted { a, b in
-      let aInput = a.line == .needsInput, bInput = b.line == .needsInput
-      if aInput != bInput { return aInput }
-      if a.unread != b.unread { return a.unread }
-      return a.updatedAt > b.updatedAt
     }
   }
 }
@@ -190,7 +214,7 @@ extension InboxSidebarRow {
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
           if !line.isEmpty { return String(line.prefix(200)) }
-        case .code, .table, .image, .pullRequest, .divider, .files, .math, .mermaid:
+        case .code, .table, .image, .pullRequest, .divider, .files, .math, .mermaid, .streamingMermaid:
           continue
         }
       }

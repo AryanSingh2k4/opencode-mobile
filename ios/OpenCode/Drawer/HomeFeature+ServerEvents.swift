@@ -18,6 +18,9 @@ extension HomeFeature {
           becameRead = idle >= sessionIdle
         }
       }
+      if becameRead, state.sessionDetail?.session?.id == sessionID {
+        state.sessionDetail?.awaitsInitialViewReceipt = false
+      }
       let key = state.sessionKey(sessionID)
       if state.manuallyUnreadSessionKeys.contains(key) {
         state.$manuallyUnreadSessionKeys.withLock { _ = $0.remove(key) }
@@ -30,6 +33,9 @@ extension HomeFeature {
     case .connected:
       // A new stream may have missed events; its snapshot is the truth.
       state.runChangesDuringRefresh = [:]
+      state.jobsRefreshGate.reset()
+      if !state.jobChangesDuringRefresh.isEmpty { state.jobChangesDuringRefresh = [:] }
+      if !state.deletedSessionsDuringJobsRefresh.isEmpty { state.deletedSessionsDuringJobsRefresh = [] }
       @Shared(.serverVoiceSupportByServer) var supportByServer: [String: ServerVoiceSupport]
       if supportByServer[state.server.persistenceID] != nil {
         $supportByServer.withLock { $0.removeValue(forKey: state.server.persistenceID) }
@@ -44,7 +50,7 @@ extension HomeFeature {
       let voiceReconnect: Effect<Action> = state.sessionDetail?.voice?.hasActiveSessionDelegatorTurn == true
         ? .send(.sessionDetail(.presented(.voice(.presented(.sessionDelegatorStreamReconnected)))))
         : .none
-      return .merge(familyAndListRefresh(&state), voiceReconnect)
+      return .merge(.cancel(id: CancelID.runningJobs), familyAndListRefresh(&state), voiceReconnect)
 
     case let .sessionCreated(sessionID, parentID):
       guard let parentID else { return familyAndListRefresh(&state) }
@@ -80,9 +86,10 @@ extension HomeFeature {
 
     case let .contentBatch(sessionID, events):
       noteSessionActivityStep(&state, sessionID: sessionID, events: events)
-      // A cached session's copy follows its live events, one read per pause.
+      // A cached session's copy follows its live events, one read per pause;
+      // an uncached speculative read predates the live event and is dropped.
       let refresh = state.transcriptCache[sessionID] == nil
-        ? Effect<Action>.none
+        ? cancelUncachedBackgroundRead(&state, sessionID: sessionID)
         : refreshCachedTranscript(&state, sessionID, after: Self.cachedTranscriptRefreshDelay, force: true)
       let notify = Effect<Action>.merge(notifyVoiceContentBatch(state, sessionID: sessionID, events: events), refresh)
       // Like the TUI's subagent footer, a new step means the session runs,
@@ -96,7 +103,10 @@ extension HomeFeature {
     case let .messageInvalidated(sessionID):
       // A cached copy off screen is read again before it's trusted.
       state.noteDirtyCachedTranscript(sessionID)
-      return forwardToSession(state, sessionID: sessionID, .messageInvalidated(sessionID: sessionID))
+      return .merge(
+        cancelUncachedBackgroundRead(&state, sessionID: sessionID),
+        forwardToSession(state, sessionID: sessionID, .messageInvalidated(sessionID: sessionID))
+      )
 
     case let .revertChanged(sessionID, messageID, committed):
       if let index = state.sessions.firstIndex(where: { $0.id == sessionID }), state.sessions[index].revertMessageID != messageID {
@@ -106,20 +116,31 @@ extension HomeFeature {
         state.sessionSnapshots[sessionID]?.session.revertMessageID = messageID
       }
       state.noteDirtyCachedTranscript(sessionID)
-      guard state.sessionDetail?.session?.id == sessionID else { return .none }
-      return .send(.sessionDetail(.presented(.revertChanged(sessionID: sessionID, messageID: messageID, committed: committed))))
+      let cancelStale = cancelUncachedBackgroundRead(&state, sessionID: sessionID)
+      guard state.sessionDetail?.session?.id == sessionID else { return cancelStale }
+      return .merge(
+        cancelStale,
+        .send(.sessionDetail(.presented(.revertChanged(sessionID: sessionID, messageID: messageID, committed: committed))))
+      )
 
     case let .inputQueueChanged(sessionID, inputID):
       // A send of this phone's delivered while its session was off screen
       // shows as sent when the session opens.
+      let cancelStale: Effect<Action>
       if let inputID {
         promptOutbox.markDelivered(inputID)
         // Off screen, its pending row would otherwise come back on entry.
         removeSnapshotQueuedInput(&state, sessionID: sessionID, inputID: inputID)
+        cancelStale = cancelUncachedBackgroundRead(&state, sessionID: sessionID)
+      } else {
+        cancelStale = .none
       }
       // Queued work lives outside projected history, so only the open
       // session cares; the list already reorders on execution events.
-      return forwardToSession(state, sessionID: sessionID, .inputQueueChanged(deliveredID: inputID))
+      return .merge(
+        cancelStale,
+        forwardToSession(state, sessionID: sessionID, .inputQueueChanged(deliveredID: inputID))
+      )
 
     case let .inputEnqueued(sessionID, input):
       return forwardToSession(state, sessionID: sessionID, .inputEnqueued(input))
@@ -152,13 +173,47 @@ extension HomeFeature {
       return forwardToScreens(state, .shellEnded(shellID))
 
     case let .jobUpdated(job):
+      var ancestry: Effect<Action> = .none
+      var attention: Effect<Action> = .none
+      let wasTracked = state.runningJobs[job.id] != nil
+      if job.kind == .codemode || job.kind == .shell || wasTracked {
+        // Keep job state independent of optimistic row hiding so a failed
+        // delete sees starts and finishes that happened while hidden;
+        // confirmed deletions remove jobs via `purgeSession`.
+        let keep = job.isWorkingBackground
+        let membershipChanged = keep != wasTracked
+        let previousDirectories = membershipChanged ? Self.attentionDirectories(state) : []
+        if state.jobsRefreshGate.isInFlight {
+          state.jobChangesDuringRefresh.updateValue(keep ? job : nil, forKey: job.id)
+        }
+        if keep {
+          if state.runningJobs[job.id] != job { state.runningJobs[job.id] = job }
+          if !wasTracked {
+            let parents = state.knownParents
+            state.recordActiveAncestry(of: [job.ownerSessionID], parents: parents)
+            if !state.isAttributed(job.ownerSessionID, parents: parents) {
+              ancestry = resolveActiveAncestry(state)
+            }
+          }
+        } else if wasTracked {
+          state.runningJobs[job.id] = nil
+        }
+        if membershipChanged, state.isConnected,
+           Set(Self.attentionDirectories(state)) != Set(previousDirectories) {
+          attention = refreshAttention(state)
+        }
+      }
       for id in state.sessionSnapshots.keys {
         guard var snapshot = state.sessionSnapshots[id] else { continue }
         snapshot.apply(job)
         if snapshot != state.sessionSnapshots[id] { state.sessionSnapshots[id] = snapshot }
       }
       // Each screen keeps the jobs of its own tree.
-      return forwardToScreens(state, .jobUpdated(job)) { $0.session != nil }
+      return .merge(ancestry, attention, forwardToScreens(state, .jobUpdated(job)) { $0.session != nil })
+
+    case let .goalChanged(sessionID, goal):
+      state.sessionSnapshots[sessionID]?.goal = goal
+      return forwardToScreens(state, .goalChanged(sessionID: sessionID, goal)) { $0.session?.id == sessionID }
 
     case let .executionStarted(sessionID):
       let parents = state.knownParents
@@ -169,6 +224,7 @@ extension HomeFeature {
       if state.sessionDetail?.voice?.replyWatch.activeSessionIDs.contains(sessionID) == false {
         state.sessionDetail?.voice?.replyWatch.setSessionActive(sessionID, true)
       }
+      let cancelStale = cancelUncachedBackgroundRead(&state, sessionID: sessionID)
       let changed = SessionFeature.Action.familyRunStateChanged(sessionID: sessionID, isRunning: true)
       let started = noteRunStarted(&state, sessionID: sessionID)
       // Every open screen whose family it may belong to hears it, listed or
@@ -184,8 +240,9 @@ extension HomeFeature {
         forwardToSubagents(state, changed, where: receivesRunState),
         forwardToSubagents(state, .familyRefreshRequested, where: reread)
       )
-      guard let detail = state.sessionDetail, detail.session != nil else { return .merge(started, pushed) }
+      guard let detail = state.sessionDetail, detail.session != nil else { return .merge(cancelStale, started, pushed) }
       return .merge(
+        cancelStale,
         started,
         pushed,
         receivesRunState(detail) ? .send(.sessionDetail(.presented(changed))) : .none,
@@ -193,6 +250,10 @@ extension HomeFeature {
       )
 
     case let .executionEnded(sessionID):
+      let cancelStale = cancelUncachedBackgroundRead(&state, sessionID: sessionID)
+      if let idx = state.sessions.firstIndex(where: { $0.id == sessionID }), state.sessions[idx].busyMilliseconds != nil {
+        state.sessions[idx].busyMilliseconds = nil
+      }
       if state.activeSessionIDs.remove(sessionID) != nil { state.persistSnapshot(at: snapshotDate.now) }
       state.runChangesDuringRefresh[sessionID] = false
       let parents = state.knownParents
@@ -207,8 +268,11 @@ extension HomeFeature {
       // Refetch for updatedAt/ordering; if the finished run belongs to
       // the open session, stop its working indicator and pull the reply.
       // Unlisted members too, as for a start.
-      guard let detail = state.sessionDetail, detail.session != nil else { return .merge(refreshSnapshot(&state), notifyVoice) }
+      guard let detail = state.sessionDetail, detail.session != nil else {
+        return .merge(cancelStale, refreshSnapshot(&state), notifyVoice)
+      }
       return .merge(
+        cancelStale,
         refreshSnapshot(&state),
         receivesRunState(detail)
           ? .send(.sessionDetail(.presented(.familyRunStateChanged(sessionID: sessionID, isRunning: false))))
@@ -217,23 +281,7 @@ extension HomeFeature {
       )
 
     case let .sessionRenamed(sessionID, title):
-      state.sessionSnapshots[sessionID]?.session.title = title
-      for id in state.sessionSnapshots.keys {
-        if let index = state.sessionSnapshots[id]?.family.firstIndex(where: { $0.id == sessionID }) {
-          state.sessionSnapshots[id]?.family[index].title = title
-        }
-      }
-      if let index = state.sessions.firstIndex(where: { $0.id == sessionID }) {
-        state.sessions[index].title = title
-      }
-      if let index = state.sessionPages.search?.results.firstIndex(where: { $0.id == sessionID }) {
-        state.sessionPages.search?.results[index].title = title
-      }
-      let pushed = forwardToSubagentFamilies(state, member: sessionID, .familySessionRenamed(sessionID: sessionID, title: title))
-      guard let detail = state.sessionDetail,
-            detail.familySessions.contains(where: { $0.id == sessionID }) || detail.voice?.target.sessionID == sessionID
-      else { return pushed }
-      return .merge(.send(.sessionDetail(.presented(.familySessionRenamed(sessionID: sessionID, title: title)))), pushed)
+      return applySessionRenamed(into: &state, sessionID: sessionID, title: title)
 
     case let .sessionDeleted(sessionID):
       // A pushed subagent that went away goes back to its parent, before the
@@ -243,7 +291,7 @@ extension HomeFeature {
       }
       let cancelSelected: Effect<Action>
       if state.selectedTranscriptFetch?.sessionID == sessionID {
-        state.selectedTranscriptFetch = nil
+        state.cancelSelectedTranscriptFetch()
         cancelSelected = .cancel(id: CancelID.selectedTranscript)
       } else {
         cancelSelected = .none
@@ -284,7 +332,9 @@ extension HomeFeature {
         state.sessionPages.searchGoneIDs.remove(sessionID)
         state.inboxSidebarStatus.archived.remove(sessionID)
       }
-      return refreshSnapshot(&state)
+      // Supersede any in-flight snapshot started before the archive event so
+      // it can't temporarily restore a pinned/open session from stale state.
+      return refreshSnapshot(&state, cancelsInFlight: true)
 
     case let .projectUpdated(project):
       // An echo of what Home has already changes nothing, and so writes nothing.
@@ -308,6 +358,7 @@ extension HomeFeature {
     case let .sessionMoved(sessionID, directory):
       // REST stays authoritative: the next snapshot and reads replace this.
       return .merge(
+        cancelUncachedBackgroundRead(&state, sessionID: sessionID),
         sessionMoved(&state, sessionID: sessionID, directory: directory),
         forwardToSession(state, sessionID: sessionID, .messageInvalidated(sessionID: sessionID))
       )
@@ -363,6 +414,32 @@ extension HomeFeature {
       screen.familySessions.contains { $0.id == sessionID && $0.directory != directory }
         || (screen.voice?.target.sessionID == sessionID && screen.voice?.target.directory != directory)
     }
+  }
+
+  /// Applies a confirmed session title everywhere Home caches or shows it,
+  /// forwarding to the open session (and pushed subagents) so header and call
+  /// titles stay in sync.
+  func applySessionRenamed(into state: inout State, sessionID: String, title: String) -> Effect<Action> {
+    state.sessionSnapshots[sessionID]?.session.title = title
+    for id in state.sessionSnapshots.keys {
+      if let index = state.sessionSnapshots[id]?.family.firstIndex(where: { $0.id == sessionID }) {
+        state.sessionSnapshots[id]?.family[index].title = title
+      }
+    }
+    if let index = state.sessions.firstIndex(where: { $0.id == sessionID }) {
+      state.sessions[index].title = title
+    }
+    if let index = state.sessionPages.search?.results.firstIndex(where: { $0.id == sessionID }) {
+      state.sessionPages.search?.results[index].title = title
+    }
+    let pushed = forwardToSubagentFamilies(state, member: sessionID, .familySessionRenamed(sessionID: sessionID, title: title))
+    guard let detail = state.sessionDetail else { return pushed }
+    let inFamily = detail.familySessions.contains(where: { $0.id == sessionID })
+    if !inFamily, detail.session?.id == sessionID {
+      state.sessionDetail?.session?.title = title
+    }
+    guard inFamily || detail.voice?.target.sessionID == sessionID else { return pushed }
+    return .merge(.send(.sessionDetail(.presented(.familySessionRenamed(sessionID: sessionID, title: title)))), pushed)
   }
 }
 

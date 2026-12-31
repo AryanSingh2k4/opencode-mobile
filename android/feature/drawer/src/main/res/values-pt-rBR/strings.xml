@@ -23,6 +23,12 @@
     <string name="drawer_new_session">Nova sessão</string>
     <string name="drawer_start_voice_call_description">Iniciar chamada de voz</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Sessões</string>
+    <string name="drawer_shortcut_search">Buscar sessões</string>
+    <string name="drawer_shortcut_previous">Sessão anterior</string>
+    <string name="drawer_shortcut_next">Próxima sessão</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Arquivadas</string>
     <string name="drawer_archived_search_placeholder">Buscar arquivadas</string>
@@ -39,7 +45,6 @@
     <string name="drawer_mark_as_unread">Marcar como não lida</string>
     <string name="drawer_mute">Silenciar</string>
     <string name="drawer_unmute">Reativar notificações</string>
-    <string name="drawer_hide">Esconder</string>
     <string name="drawer_unhide">Mostrar</string>
     <string name="drawer_move_up">Mover para cima</string>
     <string name="drawer_move_down">Mover para baixo</string>
@@ -147,6 +152,7 @@
         <item quantity="many">Não foi possível excluir %1$d sessões</item>
         <item quantity="other">Não foi possível excluir %1$d sessões</item>
     </plurals>
+    <string name="drawer_rename_session_error">Não foi possível renomear “%1$s”</string>
     <string name="drawer_archive_error">Não foi possível arquivar “%1$s”</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">Não foi possível arquivar %1$d sessão</item>

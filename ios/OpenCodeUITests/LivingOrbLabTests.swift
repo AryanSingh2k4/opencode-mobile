@@ -16,8 +16,7 @@ final class LivingOrbLabTests: SessionLabUITestCase {
   /// Connecting (Wisp's Connecting state), for a frame strip: the orb's own
   /// screenshots from the break-out, through a 3 s connect, into the live orb.
   func testRimSpinnerConnects() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"))
+    try await start(mode: "markdown", launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"))
     startCallFromDrawer()
     let orb = app.buttons["floating-call-orb"]
     XCTAssertTrue(orb.waitForExistence(timeout: 8))
@@ -36,8 +35,10 @@ final class LivingOrbLabTests: SessionLabUITestCase {
 
   /// Wisp's orb through the playground scenes, one still per state.
   func testStateColourTour() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark") + ["-lab-floating-scenes", "YES"])
+    try await start(
+      mode: "markdown",
+      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark") + ["-lab-floating-scenes", "YES"]
+    )
     startCallFromDrawer()
     let orb = app.buttons["floating-call-orb"]
     XCTAssertTrue(orb.waitForExistence(timeout: 8))
@@ -61,8 +62,10 @@ final class LivingOrbLabTests: SessionLabUITestCase {
 
   /// The orb floats over Settings with both voices meeting in two colours.
   func testFloatsOverSettings() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark") + ["-lab-floating-scenes", "YES"])
+    try await start(
+      mode: "markdown",
+      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark") + ["-lab-floating-scenes", "YES"]
+    )
     startCallFromDrawer()
     let orb = app.buttons["floating-call-orb"]
     XCTAssertTrue(orb.waitForExistence(timeout: 8))
@@ -86,8 +89,7 @@ final class LivingOrbLabTests: SessionLabUITestCase {
   /// plays the tour in slow motion.
   func testOneShapeStages() async throws {
     let appearance = LabCompare.appearance ?? "dark"
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments(appearance) + ["-lab-stage-trace"])
+    try await start(mode: "markdown", launchArguments: interfaceStyleArguments(appearance) + ["-lab-stage-trace"])
     let scale = max(0.1, LabCompare.configuredTimeScale)
     let beat: (Double) -> Duration = { .milliseconds(Int(($0 * 1000 / scale).rounded())) }
     tap(button("Open sessions"))
@@ -96,7 +98,7 @@ final class LivingOrbLabTests: SessionLabUITestCase {
     try await waitUntilStill([call])
     let callAt = point(call.frame)
     let orb = app.buttons["floating-call-orb"]
-    let status = app.descendants(matching: .any)["floating-call-status"]
+    let header = app.descendants(matching: .any)["floating-call-header"]
     callAt.tap()
     XCTAssertTrue(orb.waitForExistence(timeout: 8))
     closeSessionDrawer()
@@ -108,19 +110,19 @@ final class LivingOrbLabTests: SessionLabUITestCase {
     try await markSyncPoint(.now)
     orbAt.tap()
     try await Task.sleep(for: beat(1.6))
-    XCTAssertTrue(status.waitForExistence(timeout: 10))
-    let cardStatus = point(status.frame)
-    cardStatus.press(forDuration: 0.1, thenDragTo: cardStatus.withOffset(CGVector(dx: 0, dy: -330)), withVelocity: .slow, thenHoldForDuration: 0.15)
+    XCTAssertTrue(header.waitForExistence(timeout: 10))
+    let cardHeader = point(header.frame)
+    cardHeader.press(forDuration: 0.1, thenDragTo: cardHeader.withOffset(CGVector(dx: 0, dy: -330)), withVelocity: .slow, thenHoldForDuration: 0.15)
     try await Task.sleep(for: beat(2.4))
-    let sheetStatus = point(status.frame)
-    XCTAssertLessThan(sheetStatus.screenPoint.y, cardStatus.screenPoint.y - 200, "Dragged up, the card becomes the sheet")
-    sheetStatus.press(forDuration: 0.1, thenDragTo: sheetStatus.withOffset(CGVector(dx: 0, dy: 280)), withVelocity: .slow, thenHoldForDuration: 0.15)
+    let sheetHeader = point(header.frame)
+    XCTAssertLessThan(sheetHeader.screenPoint.y, cardHeader.screenPoint.y - 200, "Dragged up, the card becomes the sheet")
+    sheetHeader.press(forDuration: 0.1, thenDragTo: sheetHeader.withOffset(CGVector(dx: 0, dy: 280)), withVelocity: .slow, thenHoldForDuration: 0.15)
     try await Task.sleep(for: beat(1.6))
-    let backStatus = point(status.frame)
-    XCTAssertEqual(backStatus.screenPoint.y, cardStatus.screenPoint.y, accuracy: 4, "Dragged down, the sheet steps back to the card")
-    backStatus.press(forDuration: 0.05, thenDragTo: backStatus.withOffset(CGVector(dx: 0, dy: 260)), withVelocity: .fast, thenHoldForDuration: 0)
+    let backHeader = point(header.frame)
+    XCTAssertEqual(backHeader.screenPoint.y, cardHeader.screenPoint.y, accuracy: 4, "Dragged down, the sheet steps back to the card")
+    backHeader.press(forDuration: 0.05, thenDragTo: backHeader.withOffset(CGVector(dx: 0, dy: 260)), withVelocity: .fast, thenHoldForDuration: 0)
     try await Task.sleep(for: beat(1.6))
-    XCTAssertFalse(status.exists, "Dragged down again, it's the orb")
+    XCTAssertFalse(header.exists, "Dragged down again, it's the orb")
     XCTAssertEqual(orb.frame.midY, orbAt.screenPoint.y, accuracy: 2)
     // Each step of the shape's motion so far, for reading hitches and jumps.
     let stageTrace = app.descendants(matching: .any)["floating-call-stage-trace"].firstMatch
@@ -135,7 +137,7 @@ final class LivingOrbLabTests: SessionLabUITestCase {
     // Hang up from the sheet: with the drawer shut it fades where it is.
     orbAt.tap()
     try await Task.sleep(for: beat(1.4))
-    let again = point(status.frame)
+    let again = point(header.frame)
     again.press(forDuration: 0.05, thenDragTo: again.withOffset(CGVector(dx: 0, dy: -330)), withVelocity: .fast, thenHoldForDuration: 0)
     try await Task.sleep(for: beat(1.8))
     point(button("End voice call").frame).tap()
@@ -174,8 +176,7 @@ final class LivingOrbLabTests: SessionLabUITestCase {
   /// Grown with the keyboard up, the keyboard goes, so the card's and the
   /// sheet's Mute and End stay in reach.
   func testOneShapeControlsClearTheKeyboard() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments("dark"))
+    try await start(mode: "markdown", launchArguments: interfaceStyleArguments("dark"))
     startCallFromDrawer()
     let orb = app.buttons["floating-call-orb"]
     XCTAssertTrue(orb.waitForExistence(timeout: 8))
@@ -194,14 +195,15 @@ final class LivingOrbLabTests: SessionLabUITestCase {
     let mute = button("Mute")
     XCTAssertTrue(end.waitForExistence(timeout: 3))
     XCTAssertTrue(end.isHittable && mute.isHittable)
-    // The card stands at the screen's foot, its bottom margin its sides'.
-    XCTAssertLessThan(end.frame.maxY, app.frame.maxY - 24)
+    // The card stands at the screen's foot, its bottom margin its sides'
+    // (12 pt), and End's capsule is inset concentric with its corners (at least 8).
+    XCTAssertLessThan(end.frame.maxY, app.frame.maxY - 20)
 
-    let status = app.descendants(matching: .any)["floating-call-status"]
-    let cardStatus = point(status.frame)
-    cardStatus.press(forDuration: 0.05, thenDragTo: cardStatus.withOffset(CGVector(dx: 0, dy: -330)), withVelocity: .fast, thenHoldForDuration: 0)
+    let header = app.descendants(matching: .any)["floating-call-header"]
+    let cardHeader = point(header.frame)
+    cardHeader.press(forDuration: 0.05, thenDragTo: cardHeader.withOffset(CGVector(dx: 0, dy: -330)), withVelocity: .fast, thenHoldForDuration: 0)
     try await Task.sleep(for: .seconds(1.6))
-    XCTAssertLessThan(status.frame.midY, cardStatus.screenPoint.y - 200, "Dragged up, the card becomes the sheet")
+    XCTAssertLessThan(header.frame.midY, cardHeader.screenPoint.y - 200, "Dragged up, the card becomes the sheet")
     XCTAssertFalse(keyboard.exists)
     XCTAssertTrue(end.isHittable && mute.isHittable)
     XCTAssertLessThan(end.frame.maxY, app.frame.maxY)
@@ -218,8 +220,10 @@ final class LivingOrbLabTests: SessionLabUITestCase {
     // Reduce Motion fades the orb in place (no lift to trace); simlanes' slim
     // simulators turn it on.
     if UIAccessibility.isReduceMotionEnabled { throw XCTSkip("Measures the lift, which Reduce Motion replaces with a fade") }
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark") + ["-lab-stage-trace"])
+    try await start(
+      mode: "markdown",
+      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark") + ["-lab-stage-trace"]
+    )
     let scale = max(0.1, LabCompare.configuredTimeScale)
     // The drawer stays open: each call lifts out of its Call button and
     // each hang-up lands back in it.
@@ -311,8 +315,7 @@ final class LivingOrbLabTests: SessionLabUITestCase {
   /// call lifts out of the drawer's Call button, and every hang-up gives
   /// the button back.
   func testRedialLoop() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments("dark"))
+    try await start(mode: "markdown", launchArguments: interfaceStyleArguments("dark"))
     // The drawer stays open: each call lifts out of its Call button and
     // each hang-up lands back in it.
     tap(self.button("Open sessions"))

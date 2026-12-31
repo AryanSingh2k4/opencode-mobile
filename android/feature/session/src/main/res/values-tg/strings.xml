@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">Натиҷаи shell-ро нишон диҳед</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">Ҳадафро нишон диҳед</string>
+    <string name="session_goal_capsule">Ҳадаф</string>
     <string name="session_goal_following">Пайгирии ҳадаф</string>
     <string name="session_goal_paused">Ҳадаф таваққуф шуд</string>
     <string name="session_goal_reached">Ба ҳадаф расид</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">Нохонда</string>
     <string name="session_mute">Огоҳиҳоро хомӯш кунед</string>
     <string name="session_muted">Бе огоҳӣ</string>
+    <string name="session_open_at_launch">Ҳангоми оғоз кушодан</string>
     <string name="session_compact">Фишурда</string>
     <string name="session_fork">Шоха созед</string>
     <string name="session_toggle_on_description">Фаъол</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">Аксро дар тамоми экран кушоед</string>
     <string name="session_attachment_image_description">Замимаи тасвирӣ %1$d</string>
     <string name="session_attachment_video_description">Замимаи видеоӣ %1$d</string>
+    <string name="session_attachment_video_file_description">Замимаи видеоӣ %1$s</string>
+    <string name="session_attachment_open_video_label">Видеоро дар экрани пурра пахш кунед</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">Ҷавоби худи шумо</string>
     <string name="session_answer_own_type_label">Ҷавоби худро нависед ё дикта кунед</string>
@@ -138,6 +142,7 @@
     <string name="session_message_placeholder">Паём</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">Бозгашт ба ҷаласаи асосӣ.</string>
+    <string name="session_subagent_main_session">Ҷаласаи асосӣ</string>
     <string name="session_header_open_from_catch_up_label">Сессияро кушоед ва аз бохабаршавӣ бароед</string>
     <string name="session_header_show_details_label">Тафсилоти сессияро нишон диҳед</string>
     <string name="session_header_idle_description">Бекор</string>
@@ -166,9 +171,8 @@
     <string name="session_shell_load_earlier">Натиҷаи қаблиро бор кунед</string>
     <string name="session_shell_output_unavailable_title">Натиҷа дастрас нест</string>
     <string name="session_shell_output_unavailable_message">Натиҷаи ин shell дигар дар сервер нест.</string>
-    <string name="session_shell_no_output_yet_title">Ҳанӯз натиҷа нест</string>
     <string name="session_shell_no_output_title">Натиҷа нест</string>
-    <string name="session_shell_no_output_yet_message">Натиҷаи фармон ҳангоми иҷро дар ин ҷо пайдо мешавад.</string>
+    <string name="session_shell_waiting_for_output">Мунтазири натиҷа…</string>
     <string name="session_shell_status_stopping">Қатъ мешавад…</string>
     <string name="session_shell_status_unavailable">Дастрас нест</string>
     <string name="session_shell_status_interrupted">Қатъ карда шуд</string>
@@ -221,6 +225,10 @@
         <item quantity="one">%1$d скрипт</item>
         <item quantity="other">%1$d скрипт</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="one">%1$d дар пасзамина</item>
+        <item quantity="other">%1$d дар пасзамина</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">%1$d сон</string>
     <string name="session_background_work_elapsed_minutes">%1$d дақ %2$s сон</string>
@@ -239,6 +247,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">Ба %1$s аз нав пайваст шуда истодааст…</string>
+    <string name="session_call_reconnecting">Аз нав пайваст шуда истодааст…</string>
     <string name="session_server_connect_failed">Ба %1$s пайваст нашуд</string>
     <string name="session_server_sign_in_failed">Воридшавӣ ба %1$s нашуд</string>
     <string name="session_server_pair_again">Аз нав ҷуфт кунед</string>
@@ -268,6 +277,7 @@
     <string name="session_undo_message_failed">Паём бекор нашуд: %1$s</string>
     <string name="session_revert_failed">Баргардонидан нашуд</string>
     <string name="session_revert_failed_details">Баргардонидан нашуд: %1$s</string>
+    <string name="session_request_reply_refused">Сервер ин ҷавобро рад кард</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">Номи сессия иваз нашуд</string>
@@ -305,6 +315,9 @@
     <string name="session_starter_project_purpose">Ин лоиҳа чӣ кор мекунад?</string>
     <string name="session_starter_code_tour">Кодро кӯтоҳ шинос кунед</string>
     <string name="session_starter_recent_changes">Ба наздикӣ дар ин ҷо чӣ тағйир ёфт?</string>
+    <string name="session_starter_get_set_up">Ба ман дар танзими OpenCode кумак кунед</string>
+    <string name="session_starter_what_can_you_do">Ба ман дар чӣ кумак карда метавонед?</string>
+    <string name="session_starter_organize_plan">Ба ман дар тартиб додани рӯйхат ё нақша кумак кунед</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">Натиҷа навсозӣ нашуд</string>

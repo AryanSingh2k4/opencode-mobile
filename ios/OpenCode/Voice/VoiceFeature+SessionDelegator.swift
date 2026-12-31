@@ -222,8 +222,8 @@ extension VoiceFeature {
     let outbox = promptOutbox
     let serverPersistenceID = server.persistenceID
     let targetDirectory = state.target.directory
-    let draftModel = state.isOnDraft ? state.pendingModel : nil
     let preferredVoiceModel = state.pendingModel
+    let viewedAgent = state.pendingAgent
     let lastContextBySession = state.sessionDelegator.lastContextBySession
     let deletedSessionIDs = state.sessionDelegator.deletedSessionIDs
 
@@ -237,9 +237,9 @@ extension VoiceFeature {
         choice: choice,
         viewing: viewing,
         draftDirectory: targetDirectory,
-        draftModel: draftModel,
         draftSessionID: draftSessionIDSnapshot,
         preferredVoiceModel: preferredVoiceModel,
+        viewedAgent: viewedAgent,
         cachedAutomaticSessionID: cachedAutomatic,
         provisionalAutomaticSessionID: provisionalAutomaticIDSnapshot,
         messageID: messageID,
@@ -402,12 +402,18 @@ extension VoiceFeature {
       }
     }
 
-    if let createdDraft = admission.createdViewedDraft, state.isOnDraft, !state.phase.isTerminal {
+    if let createdDraft = admission.createdViewedDraft,
+       state.isOnDraft,
+       state.target.directory == createdDraft.directory,
+       !state.phase.isTerminal {
       state.adoptDraftSession(createdDraft)
       effects.append(.send(.delegate(.sessionCreated(createdDraft))))
       effects.append(updateAttachedInstructions(state))
     }
-    if let model = admission.appliedDraftModel {
+    if let agent = admission.appliedAgent {
+      effects.append(.send(.delegate(.agentApplied(sessionID: admission.sessionID, agent))))
+    }
+    if let model = admission.appliedModel {
       effects.append(.send(.pendingModelApplied(sessionID: admission.sessionID, model)))
     }
     if let createdVoice = admission.createdAutomaticVoice, !alreadyReportedAutomatic {
@@ -459,6 +465,7 @@ extension VoiceFeature {
     if !state.sessionDelegator.hasActiveTurns {
       state.sessionDelegator.activeSessionID = nil
       state.sessionDelegator.clearRunningTools()
+      state.endsAfterDelegation = false
     }
     if let recorder = voiceCallLog.recorder, let log = state.callLogID {
       recorder.span(log, track: .delegator, spanID: "sdel-\(callID)", detail: error.message, end: true, failed: true)
@@ -570,7 +577,8 @@ extension VoiceFeature {
       if turn.callID.hasPrefix("client_verify_"), rawReply == nil || !VoiceActionClaim.correctsVoice(output) {
         output = ""
         rawReply = nil
-        suppressionSpoken = "VERIFIED"
+        // Non-nil to suppress the verify prompt, empty so it isn't recorded as spoken text.
+        suppressionSpoken = ""
         abandonOnly = false
         state.replyWatch.removeCompleted(promptIDs: [promptID])
         remainingWatchEffects.removeAll { if case let .findBackgroundWork(_, id, _, _, _) = $0 { id == promptID } else { false } }
@@ -784,6 +792,9 @@ extension VoiceFeature {
       effects.insert(runReplyWatch(watchEffects, state: state), at: 0)
     }
     effects.append(startPendingSessionDelegatorAdmissions(&state))
+    if !state.sessionDelegator.hasActiveTurns {
+      state.endsAfterDelegation = false
+    }
     return .merge(effects)
   }
 

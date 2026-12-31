@@ -134,6 +134,10 @@ nonisolated struct ComposerFileAttachment: Equatable, Identifiable, Sendable {
   var size: Int64
   var localURL: URL
   var status: Status
+  /// A Photos video's frame and length: it shows as a photo tile with a
+  /// duration badge rather than a file card (`ComposerMoviePoster`).
+  var poster: Data?
+  var videoDuration: TimeInterval?
 
   init(_ file: ComposerStagedFile, status: Status = .uploading(sent: 0)) {
     id = file.id
@@ -142,6 +146,8 @@ nonisolated struct ComposerFileAttachment: Equatable, Identifiable, Sendable {
     size = file.size
     localURL = file.url
     self.status = status
+    poster = file.poster
+    videoDuration = file.videoDuration
   }
 
   /// A file already on the server, as a sent message references it.
@@ -192,10 +198,12 @@ struct ComposerAttachmentsFeature {
     var pendingFiles: [ComposerFileAttachment] = []
     /// A location from the + menu, waiting to go with the next message.
     var pendingLocation: SharedLocation?
+    /// Quotes from the transcript, waiting to go with the next message.
+    var pendingQuotes: [ComposerQuote] = []
     /// The + menu's Location is finding the phone.
     var isLocating = false
     /// Why the last Location couldn't be shared, until dismissed.
-    var locationError: String?
+    var locationError: LocationClientError?
     /// Send was tapped while files were still uploading; the message goes
     /// with this delivery once they land.
     var sendAfterUploads: OpenCodeDelivery?
@@ -208,7 +216,7 @@ struct ComposerAttachmentsFeature {
     var isUploadingFiles: Bool { pendingFiles.contains(where: \.isUploading) }
     var isWaitingForUploads: Bool { sendAfterUploads != nil }
     var hasContent: Bool {
-      !pendingAttachments.isEmpty || !pendingFiles.isEmpty || pendingLocation != nil
+      !pendingAttachments.isEmpty || !pendingFiles.isEmpty || pendingLocation != nil || !pendingQuotes.isEmpty
     }
   }
 
@@ -222,6 +230,9 @@ struct ComposerAttachmentsFeature {
     /// (`from`). It lands like a pasted image, or not at all once that
     /// session's screen has gone.
     case drawingAdded(OpenCodeOutgoingAttachment, from: SessionFeature.State.TaskIdentity)
+    /// A staged file read inline (such as a small PDF), for the session whose
+    /// composer staged it (`from`).
+    case inlineFileLoaded(OpenCodeOutgoingAttachment, from: SessionFeature.State.TaskIdentity)
     case filesStaged([ComposerStagedFile])
     case fileUploadProgress(id: UUID, sent: Int64)
     case fileUploadFinished(id: UUID, Result<String, OpenCodeClientError>)
@@ -233,6 +244,8 @@ struct ComposerAttachmentsFeature {
     case locationRemoved
     case locationErrorDismissed
     case locationSettingsTapped
+    case quoteRemoved(String)
+    case quoteCommented(id: String, comment: String)
     /// Starts uploads for shared files absorbed into the composer.
     case queuedUploadsStarted
   }
@@ -284,7 +297,7 @@ struct ComposerAttachmentsFeature {
       case let .locationResponse(.failure(error)):
         guard state.isLocating else { return .none }
         state.isLocating = false
-        state.locationError = error.localizedDescription
+        state.locationError = error
         haptics.play(.error)
         return .none
 
@@ -295,6 +308,17 @@ struct ComposerAttachmentsFeature {
 
       case .locationErrorDismissed:
         state.locationError = nil
+        return .none
+
+      case let .quoteRemoved(id):
+        guard let index = state.pendingQuotes.firstIndex(where: { $0.id == id }) else { return .none }
+        state.pendingQuotes.remove(at: index)
+        haptics.play(.lightTap)
+        return .none
+
+      case let .quoteCommented(id, comment):
+        guard let index = state.pendingQuotes.firstIndex(where: { $0.id == id }) else { return .none }
+        state.pendingQuotes[index].comment = comment.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         return .none
 
       case .locationSettingsTapped:
@@ -308,6 +332,7 @@ struct ComposerAttachmentsFeature {
       case .attachmentAdded,
            .attachmentLanded,
            .drawingAdded,
+           .inlineFileLoaded,
            .filesStaged,
            .queuedUploadsStarted,
            .fileUploadProgress,
@@ -319,10 +344,10 @@ struct ComposerAttachmentsFeature {
     }
   }
 
-  static func readInlineFile(_ file: ComposerStagedFile) -> Effect<Action> {
+  static func readInlineFile(_ file: ComposerStagedFile, from identity: SessionFeature.State.TaskIdentity) -> Effect<Action> {
     .run { send in
       if let data = await readStagedFile(file.url) {
-        await send(.attachmentAdded(OpenCodeOutgoingAttachment(id: file.id, data: data, mime: file.mime, name: file.name)))
+        await send(.inlineFileLoaded(OpenCodeOutgoingAttachment(id: file.id, data: data, mime: file.mime, name: file.name), from: identity))
       }
       ComposerFileStaging.discard(file.url)
     }
@@ -357,7 +382,13 @@ struct ComposerAttachmentsFeature {
         await send(.fileUploadFinished(id: id, .failure(OpenCodeClientError(message: "The upload ended early."))))
       } catch {
         guard !Task.isCancelled, !(error is CancellationError) else { return }
-        let failure = error as? OpenCodeClientError ?? OpenCodeClientError(message: error.localizedDescription)
+        let failure: OpenCodeClientError
+        if let clientError = error as? OpenCodeClientError {
+          failure = clientError
+        } else {
+          AppLog.network.error("Attachment upload failed: \(OpenCodeClient.logDescription(error))")
+          failure = OpenCodeClientError(message: "Couldn’t upload attachment")
+        }
         await send(.fileUploadFinished(id: id, .failure(failure)))
       }
     }

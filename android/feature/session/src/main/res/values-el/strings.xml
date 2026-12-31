@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">Εμφάνιση εξόδου του κελύφους</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">Εμφάνιση στόχου</string>
+    <string name="session_goal_capsule">Στόχος</string>
     <string name="session_goal_following">Παρακολούθηση στόχου</string>
     <string name="session_goal_paused">Στόχος σε παύση</string>
     <string name="session_goal_reached">Ο στόχος επιτεύχθηκε</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">Αδιάβαστη</string>
     <string name="session_mute">Σίγαση</string>
     <string name="session_muted">Σε σίγαση</string>
+    <string name="session_open_at_launch">Άνοιγμα κατά την εκκίνηση</string>
     <string name="session_compact">Συμπαγές</string>
     <string name="session_fork">Διακλάδωση</string>
     <string name="session_toggle_on_description">Ενεργό</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">Άνοιγμα φωτογραφίας σε πλήρη οθόνη</string>
     <string name="session_attachment_image_description">Συνημμένη εικόνα %1$d</string>
     <string name="session_attachment_video_description">Συνημμένο βίντεο %1$d</string>
+    <string name="session_attachment_video_file_description">Συνημμένο βίντεο %1$s</string>
+    <string name="session_attachment_open_video_label">Αναπαραγωγή βίντεο σε πλήρη οθόνη</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">Η δική σας απάντηση</string>
     <string name="session_answer_own_type_label">Γράψτε ή υπαγορεύστε τη δική σας απάντηση</string>
@@ -138,6 +142,7 @@
     <string name="session_message_placeholder">Μήνυμα</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">Επιστροφή στην κύρια συνεδρία</string>
+    <string name="session_subagent_main_session">Κύρια συνεδρία</string>
     <string name="session_header_open_from_catch_up_label">Άνοιγμα συνεδρίας και έξοδος από την ενημέρωση</string>
     <string name="session_header_show_details_label">Εμφάνιση λεπτομερειών συνεδρίας</string>
     <string name="session_header_idle_description">Σε αδράνεια</string>
@@ -166,9 +171,8 @@
     <string name="session_shell_load_earlier">Φόρτωση προηγούμενων</string>
     <string name="session_shell_output_unavailable_title">Η έξοδος δεν είναι διαθέσιμη</string>
     <string name="session_shell_output_unavailable_message">Ο διακομιστής δεν έχει πλέον την έξοδο αυτού του κελύφους.</string>
-    <string name="session_shell_no_output_yet_title">Δεν υπάρχει έξοδος ακόμη</string>
     <string name="session_shell_no_output_title">Δεν υπάρχει έξοδος</string>
-    <string name="session_shell_no_output_yet_message">Η έξοδος εμφανίζεται εδώ καθώς την παράγει η εντολή.</string>
+    <string name="session_shell_waiting_for_output">Αναμονή για έξοδο…</string>
     <string name="session_shell_status_stopping">Γίνεται διακοπή…</string>
     <string name="session_shell_status_unavailable">Μη διαθέσιμο</string>
     <string name="session_shell_status_interrupted">Διακοπή</string>
@@ -221,6 +225,10 @@
         <item quantity="one">%1$d σενάριο</item>
         <item quantity="other">%1$d σενάρια</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="one">%1$d στο παρασκήνιο</item>
+        <item quantity="other">%1$d στο παρασκήνιο</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">%1$d δ.</string>
     <string name="session_background_work_elapsed_minutes">%1$d λ. %2$s δ.</string>
@@ -239,6 +247,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">Επανασύνδεση με %1$s…</string>
+    <string name="session_call_reconnecting">Επανασύνδεση…</string>
     <string name="session_server_connect_failed">Αδυναμία σύνδεσης με %1$s</string>
     <string name="session_server_sign_in_failed">Αδυναμία εισόδου σε %1$s</string>
     <string name="session_server_pair_again">Νέα ζευγοποίηση</string>
@@ -268,6 +277,7 @@
     <string name="session_undo_message_failed">Αδυναμία αναίρεσης μηνύματος: %1$s</string>
     <string name="session_revert_failed">Αδυναμία επαναφοράς</string>
     <string name="session_revert_failed_details">Αδυναμία επαναφοράς: %1$s</string>
+    <string name="session_request_reply_refused">Ο διακομιστής απέρριψε αυτή την απάντηση</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">Αδυναμία μετονομασίας συνεδρίας</string>
@@ -305,6 +315,9 @@
     <string name="session_starter_project_purpose">Τι κάνει αυτό το έργο;</string>
     <string name="session_starter_code_tour">Δώσε μου μια σύντομη περιήγηση στον κώδικα</string>
     <string name="session_starter_recent_changes">Τι άλλαξε εδώ πρόσφατα;</string>
+    <string name="session_starter_get_set_up">Βοήθησέ με να ρυθμίσω το OpenCode</string>
+    <string name="session_starter_what_can_you_do">Σε τι μπορείς να με βοηθήσεις;</string>
+    <string name="session_starter_organize_plan">Βοήθησέ με να οργανώσω μια λίστα ή ένα πλάνο</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">Αδυναμία ανανέωσης εξόδου</string>

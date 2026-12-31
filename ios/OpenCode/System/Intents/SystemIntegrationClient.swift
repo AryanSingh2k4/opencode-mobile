@@ -85,7 +85,7 @@ nonisolated struct SystemPublication: Equatable, Sendable {
     // A rename in place keeps the ID but changes the name the directory lists
     // (`friendlyName`: the name, else one of the ID's addresses).
     return (sameServer
-      || (lhs.serverID == rhs.serverID && lhs.server.name == rhs.server.name && lhs.server.url == rhs.server.url))
+      || (lhs.serverID == rhs.serverID && lhs.server.name == rhs.server.name && lhs.server.reportedHostname == rhs.server.reportedHostname && lhs.server.url == rhs.server.url))
       && lhs.loaded == rhs.loaded
       && ((sameServer && lhs.lastViewedSessionIDs == rhs.lastViewedSessionIDs)
         || lhs.lastViewedSessionID == rhs.lastViewedSessionID)
@@ -139,7 +139,7 @@ nonisolated extension [OpenCodeProject] {
     lastUsed.reserveCapacity(count)
     for session in sessions {
       let projectID = session.projectID
-      if let existing = lastUsed[projectID], existing >= session.updatedAt { continue }
+      if let existing = lastUsed[projectID], !(existing < session.updatedAt) { continue }
       lastUsed[projectID] = session.updatedAt
     }
     return sorted { (lastUsed[$0.id] ?? .distantPast) > (lastUsed[$1.id] ?? .distantPast) }
@@ -232,7 +232,7 @@ nonisolated final class SystemIntegrationPublisher: Sendable {
 
 /// Writes the directory and the controls' copy, then brings Spotlight and the
 /// quick actions in line with it.
-nonisolated private enum SystemIntegrationEffects {
+nonisolated enum SystemIntegrationEffects {
   static func perform(_ job: SystemIntegrationPublisher.Job) async {
     switch job {
     case let .publish(server, voiceAvailable):
@@ -250,26 +250,61 @@ nonisolated private enum SystemIntegrationEffects {
       updateControls(directory)
       await setQuickActions(SystemQuickAction.items(for: server, voiceAvailable: voiceAvailable))
     case let .remove(key):
-      guard var directory = SessionDirectory.load() else { return }
-      let wasCurrent = directory.currentServerKey == key
-      directory.removeServer(key)
-      directory.write()
-      updateControls(directory)
-      try? await CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [key])
-      if wasCurrent { await setQuickActions([]) }
+      await remove(key)
     }
   }
+
+  /// Removes a server from the directory (when readable), controls' copy,
+  /// Spotlight, and Home Screen quick actions.
+  static func remove(
+    _ key: String,
+    loadDirectory: @Sendable () -> SessionDirectory? = { SessionDirectory.load() },
+    writeDirectory: @Sendable (SessionDirectory) -> Void = { $0.write() },
+    controlsStore: ControlDirectoryStore = SystemIntegrationEffects.controlsStore,
+    reloadControl: @Sendable (String) -> Void = { ControlCenter.shared.reloadControls(ofKind: $0) },
+    deleteSearchableDomain: @Sendable (String) async -> Void = { key in
+      try? await CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [key])
+    },
+    clearQuickActions: @MainActor @Sendable () -> Void = { SystemIntegrationEffects.setQuickActions([]) },
+    removeQuickActions: @MainActor @Sendable (String) -> Void = { SystemIntegrationEffects.removeQuickActions(for: $0) }
+  ) async {
+    let wasCurrent: Bool
+    if var directory = loadDirectory() {
+      wasCurrent = directory.currentServerKey == key
+      directory.removeServer(key)
+      writeDirectory(directory)
+      updateControls(directory, store: controlsStore, reloadControl: reloadControl)
+    } else {
+      wasCurrent = false
+      if var controls = controlsStore.load(),
+         controls.currentServerKey == key || controls.servers[key] != nil {
+        controls.removeServer(key)
+        updateControls(controls, store: controlsStore, reloadControl: reloadControl)
+      }
+    }
+    await deleteSearchableDomain(key)
+    if wasCurrent {
+      await clearQuickActions()
+    } else {
+      await removeQuickActions(key)
+    }
+  }
+
   /// The controls' copy, read from the keychain once per launch.
   static let controlsStore = ControlDirectoryStore.remembering(.live)
 
   /// Brings the controls' copy in line (written on first publish too, so an
   /// upgrade fills it) and redraws the controls that name a session.
-  static func updateControls(_ directory: SessionDirectory, store: ControlDirectoryStore = controlsStore) {
+  static func updateControls(
+    _ directory: SessionDirectory,
+    store: ControlDirectoryStore = controlsStore,
+    reloadControl: (String) -> Void = { ControlCenter.shared.reloadControls(ofKind: $0) }
+  ) {
     let controls = directory.forControls
     guard store.load() != controls else { return }
     store.save(controls)
     for kind in OpenCodeControlKind.sessionControls {
-      ControlCenter.shared.reloadControls(ofKind: kind)
+      reloadControl(kind)
     }
   }
 
@@ -300,5 +335,26 @@ nonisolated private enum SystemIntegrationEffects {
     let shortcutItems = items.map(UIApplicationShortcutItem.init)
     guard UIApplication.shared.shortcutItems != shortcutItems else { return }
     UIApplication.shared.shortcutItems = shortcutItems
+  }
+
+  @MainActor
+  static func removeQuickActions(for serverKey: String) {
+    removeQuickActions(
+      for: serverKey,
+      read: { UIApplication.shared.shortcutItems },
+      write: { UIApplication.shared.shortcutItems = $0 }
+    )
+  }
+
+  @MainActor
+  static func removeQuickActions(
+    for serverKey: String,
+    read: () -> [UIApplicationShortcutItem]?,
+    write: ([UIApplicationShortcutItem]) -> Void
+  ) {
+    guard let existing = read() else { return }
+    let kept = existing.filter { $0.systemAction?.serverKey != serverKey }
+    guard kept.count != existing.count else { return }
+    write(kept)
   }
 }

@@ -12,7 +12,7 @@ final class DrawerTypographyTests: SessionLabUITestCase {
       try await openDrawerWithMixedRows(arguments: interfaceStyleArguments(appearance))
       let unread = row(titled: "Fix login flow")
       let read = row(titled: "Background check 4")
-      let header = app.staticTexts["Recents"]
+      let header = app.buttons["drawer-section-recents"]
       XCTAssertTrue(header.exists)
       XCTAssertEqual(unread.frame.height, 44, accuracy: 1, "Rows keep their height")
       let headerInk = try peakInk(in: header.frame)
@@ -30,7 +30,7 @@ final class DrawerTypographyTests: SessionLabUITestCase {
     let unread = row(titled: "Fix login flow")
     XCTAssertTrue(unread.isHittable)
     XCTAssertGreaterThan(try peakInk(in: titleStrip(unread)), try peakInk(in: titleStrip(row(titled: "Background check 4"))), "A read row still dims")
-    XCTAssertTrue(app.staticTexts["Recents"].exists)
+    XCTAssertTrue(app.buttons["drawer-section-recents"].exists)
     capture("drawer-quiet-hierarchy-large-dark")
   }
 
@@ -93,8 +93,9 @@ final class DrawerTypographyCompareTests: SessionLabUITestCase {
   func testProjectIconsAtRest() async throws {
     let environment = launchEnvironment
     try await start(
-      mode: "intro", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"), environment: environment
+      mode: "intro",
+      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"),
+      environment: environment
     )
     _ = try await fixture(path: "/lab/other-session", body: ["action": "unread", "count": 7])
     _ = try await fixture(path: "/lab/other-session", body: ["action": "unread", "count": 3])
@@ -111,7 +112,7 @@ final class DrawerTypographyCompareTests: SessionLabUITestCase {
   /// The drawer with unread, read and pinned rows: headers, row weights and
   /// tones, and Catch Up's count, at rest and after a pin.
   func testSessionListTypography() async throws {
-    try await start(mode: "intro", expectsReview: false, sessionTitle: "Session rendering lab")
+    try await start(mode: "intro")
     _ = try await fixture(path: "/lab/other-session", body: ["action": "unread", "count": 7])
     _ = try await fixture(path: "/lab/other-session", body: ["action": "unread", "count": 3])
     try await beat(1.0)
@@ -129,7 +130,7 @@ final class DrawerTypographyCompareTests: SessionLabUITestCase {
     XCTAssertTrue(pin.waitForExistence(timeout: 4))
     try await beat(0.6)
     tap(pin)
-    XCTAssertTrue(app.staticTexts["Pinned"].waitForExistence(timeout: 4))
+    XCTAssertTrue(app.buttons["drawer-section-pinned"].waitForExistence(timeout: 4))
     try await beat(3.0)
     try await markSyncEnd()
   }
@@ -140,8 +141,9 @@ final class DrawerTypographyCompareTests: SessionLabUITestCase {
   func testLongTitleFade() async throws {
     let environment = launchEnvironment
     try await start(
-      mode: "intro", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"), environment: environment
+      mode: "intro",
+      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"),
+      environment: environment
     )
     _ = try await fixture(path: "/lab/other-session", body: ["action": "long-titles"])
     try await openDrawer()
@@ -175,8 +177,9 @@ final class DrawerTypographyCompareTests: SessionLabUITestCase {
   func testTimeRevealWithProjectIcons() async throws {
     let environment = launchEnvironment
     try await start(
-      mode: "intro", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"), environment: environment
+      mode: "intro",
+      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"),
+      environment: environment
     )
     _ = try await fixture(path: "/lab/other-session", body: ["action": "unread", "count": 3])
     try await openDrawer()

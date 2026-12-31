@@ -2,6 +2,9 @@ import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
+// Compiled into both OpenCode and OpenCodeShare (no TCA or Dependencies):
+// the composer's mic and the share sheet's are the same press.
+
 /// Recognizes on touch-down: `.began` comes from `touchesBegan` itself,
 /// with the touch's own timestamp, then `.changed` per move and `.ended` or
 /// `.cancelled` once. Only the first finger counts; another one is ignored.
@@ -67,11 +70,14 @@ final class MicPressRecognizer: UIGestureRecognizer {
 struct MicPressCallbacks {
   var onBegan: () -> Void
   var onDrag: (DictationDrag) -> Void
-  var onArmed: (SessionFeature.State.DictationHold.Arm?) -> Void
+  var onArmed: (DictationArm?) -> Void
   var onReleased: () -> Void
   var onLocked: () -> Void
   /// The system took the touch, or the mic left the screen mid-press.
   var onInterrupted: () -> Void
+  /// When the finger landed, on the touch's clock (system uptime), before
+  /// `onBegan`: the app's press latency starts here (`DictationLatency`).
+  var onTouchDown: (TimeInterval) -> Void = { _ in }
 }
 
 /// One press at a time, from touch-down to its end: tap, release, or
@@ -80,20 +86,45 @@ struct MicPressCallbacks {
 /// since UIKit then reports nothing more.
 @MainActor
 final class MicPress {
-  var callbacks: MicPressCallbacks
+  private nonisolated(unsafe) var _callbacks: MicPressCallbacks
   private var tracker = DictationHoldTracker()
-  private(set) var isPressing = false
+  private nonisolated(unsafe) var _isPressing = false
 
-  init(callbacks: MicPressCallbacks) {
-    self.callbacks = callbacks
+  var callbacks: MicPressCallbacks {
+    get { _callbacks }
+    set { _callbacks = newValue }
   }
 
-  isolated deinit {
-    if isPressing { end(.interrupted) }
+  private(set) var isPressing: Bool {
+    get { _isPressing }
+    set { _isPressing = newValue }
+  }
+
+  init(callbacks: MicPressCallbacks) {
+    self._callbacks = callbacks
+  }
+
+  // swiftlang/swift#88036; see ConnectionMonitor
+  nonisolated deinit {
+    guard _isPressing else { return }
+    let callbacks = _callbacks
+    if Thread.isMainThread {
+      MainActor.assumeIsolated {
+        callbacks.onDrag(DictationDrag())
+        callbacks.onInterrupted()
+      }
+    } else {
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          callbacks.onDrag(DictationDrag())
+          callbacks.onInterrupted()
+        }
+      }
+    }
   }
 
   func began(at uptime: TimeInterval) {
-    DictationLatency.touchDown(uptime: uptime)
+    callbacks.onTouchDown(uptime)
     isPressing = true
     tracker = DictationHoldTracker()
     callbacks.onBegan()
@@ -122,6 +153,57 @@ final class MicPress {
     case .interrupted: callbacks.onInterrupted()
     }
   }
+}
+
+/// The mic, Telegram style: touch and hold to record and let go to send.
+/// Sliding up arms lock (keep recording hands-free) and sliding left arms
+/// cancel; letting go commits whichever is armed. A quick tap locks. The
+/// finger's travel goes to `onDrag` so the recording bar can follow it; this
+/// view only owns the touch.
+///
+/// The touch is UIKit's (`MicPressRecognizer`), which begins in
+/// `touchesBegan`, so recording starts the moment the finger lands whether
+/// it turns out to be a tap or a hold: which one it was is decided at the
+/// lift, from how long and how far it went. SwiftUI's gestures only reach a
+/// held finger once the gesture system has settled who owns it.
+struct HoldToDictateButton<Label: View>: View {
+  /// Off while the recording is hands-free (see `MicPressGesture`).
+  let isEnabled: Bool
+  var onTouchDown: (TimeInterval) -> Void = { _ in }
+  let onBegan: () -> Void
+  let onDrag: (DictationDrag) -> Void
+  let onArmed: (DictationArm?) -> Void
+  let onReleased: () -> Void
+  let onLocked: () -> Void
+  /// The system cancelled the touch (Control Center, a call banner, a
+  /// scroll view, the app leaving), or the mic left the screen mid-press.
+  let onInterrupted: () -> Void
+  @ViewBuilder let label: Label
+
+  var body: some View {
+    // A button that does nothing claims the mic's touches in SwiftUI's hit
+    // testing, which otherwise hands a touch on the mic's right side to the
+    // Send or Call button beside it, whose target reaches about 13 pt past
+    // its frame (OC-471). The press itself stays the recognizer's.
+    Button {} label: {
+      label.gesture(
+        MicPressGesture(
+          isEnabled: isEnabled,
+          callbacks: MicPressCallbacks(
+            onBegan: onBegan, onDrag: onDrag, onArmed: onArmed,
+            onReleased: onReleased, onLocked: onLocked, onInterrupted: onInterrupted,
+            onTouchDown: onTouchDown
+          )
+        )
+      )
+    }
+    .buttonStyle(ClaimsTouch())
+  }
+}
+
+/// Draws the label as it is: no press highlight, no other look.
+private struct ClaimsTouch: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View { configuration.label }
 }
 
 struct MicPressGesture: UIGestureRecognizerRepresentable {

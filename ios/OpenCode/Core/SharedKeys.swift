@@ -12,6 +12,11 @@ nonisolated struct CachedHomeSnapshot: Codable, Equatable, Sendable {
   /// written before it was recorded. A cold launch shows that state only
   /// while it is fresh (`HomeFeature.lastKnownActivityLifetime`).
   var capturedAt: Date? = nil
+  /// Root sessions waiting on a pending request when cached; nil when empty
+  /// or in older caches so relaunches keep attention dots steady on frame 0.
+  var attentionSessionIDs: Set<String>? = nil
+  /// Subset of `attentionSessionIDs` waiting on a question/form rather than an approval.
+  var questionSessionIDs: Set<String>? = nil
 }
 
 nonisolated struct CachedTranscriptSnapshots: Codable, Equatable, Sendable {
@@ -36,12 +41,44 @@ nonisolated struct CachedTranscriptSnapshots: Codable, Equatable, Sendable {
   }
 
   struct Entry: Codable, Equatable, Sendable {
-    var serverID: String
-    var sessionID: String
-    var updatedAt: Date
-    var items: [OpenCodeTranscriptItem]
-    var lastAccessedAt: Date? = nil
-    var priority: Priority? = nil
+    var serverID: String { didSet { encodingToken = EncodingToken() } }
+    var sessionID: String { didSet { encodingToken = EncodingToken() } }
+    var updatedAt: Date { didSet { encodingToken = EncodingToken() } }
+    var items: [OpenCodeTranscriptItem] { didSet { encodingToken = EncodingToken() } }
+    var lastAccessedAt: Date? = nil { didSet { encodingToken = EncodingToken() } }
+    var priority: Priority? = nil { didSet { encodingToken = EncodingToken() } }
+    var encodingToken = EncodingToken()
+
+    init(
+      serverID: String,
+      sessionID: String,
+      updatedAt: Date,
+      items: [OpenCodeTranscriptItem],
+      lastAccessedAt: Date? = nil,
+      priority: Priority? = nil
+    ) {
+      self.serverID = serverID
+      self.sessionID = sessionID
+      self.updatedAt = updatedAt
+      self.items = items
+      self.lastAccessedAt = lastAccessedAt
+      self.priority = priority
+    }
+
+    private enum CodingKeys: String, CodingKey {
+      case serverID, sessionID, updatedAt, items, lastAccessedAt, priority
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+      if lhs.encodingToken === rhs.encodingToken { return true }
+      return lhs.serverID == rhs.serverID
+        && lhs.sessionID == rhs.sessionID
+        && lhs.updatedAt == rhs.updatedAt
+        && lhs.lastAccessedAt == rhs.lastAccessedAt
+        && lhs.priority == rhs.priority
+        && lhs.items.count == rhs.items.count
+        && lhs.items == rhs.items
+    }
 
     var recencyDate: Date { lastAccessedAt ?? updatedAt }
     var effectivePriority: Priority { priority ?? Priority() }
@@ -50,37 +87,54 @@ nonisolated struct CachedTranscriptSnapshots: Codable, Equatable, Sendable {
   var version = Self.currentVersion
   var entries: [Entry] = []
 
+  @discardableResult
   mutating func upsertEntries(
     for serverID: String,
     with updates: [Entry],
     validUpdatedAt: [String: Date]? = nil,
     priorities: [String: Priority] = [:],
     now: Date? = nil
-  ) {
+  ) -> Bool {
     guard version == Self.currentVersion else {
       self = Self()
-      return upsertEntries(for: serverID, with: updates, validUpdatedAt: validUpdatedAt, priorities: priorities, now: now)
+      _ = upsertEntries(for: serverID, with: updates, validUpdatedAt: validUpdatedAt, priorities: priorities, now: now)
+      return true
     }
+    var didChange = false
     for var entry in updates where entry.serverID == serverID {
       entry.priority = (priorities[entry.sessionID] ?? entry.priority)?.nonEmpty
       if let index = entries.firstIndex(where: { $0.serverID == serverID && $0.sessionID == entry.sessionID }) {
         entry.lastAccessedAt = entry.lastAccessedAt ?? entries[index].lastAccessedAt
-        entries[index] = entry
+        if entries[index] != entry {
+          entries[index] = entry
+          didChange = true
+        }
       } else {
         entries.append(entry)
+        didChange = true
       }
     }
     if let validUpdatedAt {
+      let beforeCount = entries.count
       entries.removeAll { entry in
         entry.serverID == serverID && (validUpdatedAt[entry.sessionID].map { $0 < entry.updatedAt } ?? true)
       }
+      if entries.count != beforeCount { didChange = true }
     }
     for index in entries.indices where entries[index].serverID == serverID {
       if let priority = priorities[entries[index].sessionID] {
-        entries[index].priority = priority.nonEmpty
+        let next = priority.nonEmpty
+        if entries[index].priority != next {
+          entries[index].priority = next
+          didChange = true
+        }
       }
     }
+    let previousCount = entries.count
+    let previousOrder = didChange ? [] : entries.map { ($0.serverID, $0.sessionID) }
     evict(now: now)
+    if didChange || entries.count != previousCount { return true }
+    return !entries.elementsEqual(previousOrder) { $0.serverID == $1.0 && $0.sessionID == $1.1 }
   }
 
   mutating func replaceEntries(for serverID: String, with replacements: [Entry], now: Date? = nil) {
@@ -92,13 +146,20 @@ nonisolated struct CachedTranscriptSnapshots: Codable, Equatable, Sendable {
     upsertEntries(for: serverID, with: replacements, now: now)
   }
 
-  mutating func touch(serverID: String, sessionID: String, priority: Priority? = nil, at now: Date) {
+  @discardableResult
+  mutating func touch(serverID: String, sessionID: String, priority: Priority? = nil, at now: Date) -> Bool {
     guard version == Self.currentVersion,
           let index = entries.firstIndex(where: { $0.serverID == serverID && $0.sessionID == sessionID })
-    else { return }
+    else { return false }
+    let nextPriority = priority.map(\.nonEmpty) ?? entries[index].priority
+    let metadataChanged = entries[index].lastAccessedAt != now || entries[index].priority != nextPriority
     entries[index].lastAccessedAt = now
-    if let priority { entries[index].priority = priority.nonEmpty }
+    entries[index].priority = nextPriority
+    let previousCount = entries.count
+    let previousOrder = metadataChanged ? [] : entries.map { ($0.serverID, $0.sessionID) }
     evict(now: now)
+    if metadataChanged || entries.count != previousCount { return true }
+    return !entries.elementsEqual(previousOrder) { $0.serverID == $1.0 && $0.sessionID == $1.1 }
   }
 
   mutating func evict(now: Date? = nil) {
@@ -135,9 +196,11 @@ nonisolated struct CachedTranscriptSnapshots: Codable, Equatable, Sendable {
     var bytes = empty.count
     var retained: [Data] = []
     for entry in entries.prefix(Self.maximumEntries) {
-      guard let encodedEntry = try? encoder.encode(entry) else { continue }
+      guard case let .encoded(encodedEntry)? = Self.encodingCache.encoded(entry) else { continue }
       let separator = retained.isEmpty ? 0 : 1
-      guard bytes + encodedEntry.count + separator <= Self.maximumBytes else { break }
+      // Skip oversized entries instead of stopping so 1–2 giant sessions never
+      // evict all remaining smaller sessions from the on-disk cache.
+      guard bytes + encodedEntry.count + separator <= Self.maximumBytes else { continue }
       retained.append(encodedEntry)
       bytes += encodedEntry.count + separator
     }
@@ -173,8 +236,8 @@ nonisolated struct CachedTranscriptSnapshots: Codable, Equatable, Sendable {
       entries.compactMap { entry in
         guard entry.serverID == serverID,
               let sessionUpdatedAt = updated[entry.sessionID],
-              sessionUpdatedAt >= entry.updatedAt,
-              cutoff.map({ entry.recencyDate >= $0 }) ?? true
+              !(sessionUpdatedAt < entry.updatedAt),
+              cutoff.map({ !(entry.recencyDate < $0) }) ?? true
         else { return nil }
         return (entry.sessionID, entry.items)
       },
@@ -266,7 +329,7 @@ nonisolated extension TranscriptCachePersistence: DependencyKey, TestDependencyK
 
   static func make(storage: ProtectedFileStorage, notifications: NotificationCenter = .default) -> Self {
     let writer = TranscriptCacheWriter(storage: storage, notifications: notifications)
-    let prefetched = TranscriptCachePrefetch()
+    let prefetched = EarlyCachePrefetch<CachedTranscriptSnapshots>()
     let read: @Sendable () -> CachedTranscriptSnapshots? = {
       storage.data().flatMap { try? JSONDecoder().decode(CachedTranscriptSnapshots.self, from: $0) }
     }
@@ -284,63 +347,6 @@ nonisolated extension TranscriptCachePersistence: DependencyKey, TestDependencyK
         storage.remove()
       }
     )
-  }
-}
-
-/// One early read of the transcript cache, taken by the first `load`. A write
-/// or removal first discards it, and a read that found nothing (a missing or
-/// still-protected file) isn't used, so `load` reads the file itself then:
-/// a prefetch never hands the store an older or emptier cache than a direct
-/// read would (the cold-storage invariant in docs/performance.md).
-nonisolated private final class TranscriptCachePrefetch: Sendable {
-  private struct State {
-    var started = false
-    var spent = false
-    var value: CachedTranscriptSnapshots?
-  }
-
-  private let state = Mutex(State())
-  private let done = DispatchGroup()
-
-  func start(_ read: @escaping @Sendable () -> CachedTranscriptSnapshots?) {
-    let begins = state.withLock { state -> Bool in
-      guard !state.started, !state.spent else { return false }
-      state.started = true
-      return true
-    }
-    guard begins else { return }
-    done.enter()
-    // The main thread may wait for it in `take`.
-    DispatchQueue.global(qos: .userInteractive).async {
-      let value = read()
-      self.state.withLock { state in
-        if !state.spent { state.value = value }
-      }
-      self.done.leave()
-    }
-  }
-
-  func take() -> CachedTranscriptSnapshots? {
-    let waits = state.withLock { state -> Bool in
-      defer { if !state.started { state.spent = true } }
-      return state.started && !state.spent
-    }
-    guard waits else { return nil }
-    done.wait()
-    return state.withLock { state in
-      defer {
-        state.spent = true
-        state.value = nil
-      }
-      return state.value
-    }
-  }
-
-  func discard() {
-    state.withLock { state in
-      state.spent = true
-      state.value = nil
-    }
   }
 }
 
@@ -631,6 +637,23 @@ extension SharedKey where Self == AppStorageKey<Bool>.Default {
   nonisolated static var returnKeySends: Self {
     Self[.appStorage("return-key-sends"), default: false]
   }
+
+  /// Settings › Sessions › Agent Selection: the composer shows the agent and
+  /// sends with the one picked. Off by default.
+  nonisolated static var agentSelection: Self {
+    Self[.appStorage("agent-selection"), default: false]
+  }
+
+  nonisolated static var sendVoiceAsAudio: Self {
+    Self[.appStorage("send-voice-as-audio"), default: false]
+  }
+}
+
+extension SharedKey where Self == AppStorageKey<DictationShortcut>.Default {
+  /// Settings › Sessions › Dictation Key. Defaults to either Option key (`⌥`).
+  nonisolated static var dictationShortcut: Self {
+    Self[.appStorage("dictation-shortcut"), default: .default]
+  }
 }
 
 extension SharedKey where Self == AppStorageKey<Bool>.Default {
@@ -786,9 +809,10 @@ extension SharedKey where Self == BackgroundFileStorageKey<[String: VoiceTranscr
 
 extension SharedKey where Self == BackgroundFileStorageKey<[String: CachedHomeSnapshot]>.Default {
   /// Each saved server's last Home snapshot, keyed by its persistence ID.
-  /// Written off the main actor: every refresh and run start or end saves it.
+  /// Prefetched and written off the main actor so large icon-bearing snapshots
+  /// don't block cold launch.
   static var cachedHomeSnapshots: Self {
-    Self[BackgroundFileStorageKey(.cachesDirectory.appending(component: "home-snapshots.json")), default: [:]]
+    Self[BackgroundFileStorageKey(HomeSnapshotCache.url, prefetch: HomeSnapshotCache.prefetch), default: [:]]
   }
 }
 
@@ -807,16 +831,27 @@ nonisolated struct BackgroundFileStorageKey<Value: Codable & Sendable>: SharedKe
   }
 
   private let file: FileStorageKey<Value>
+  private let prefetch: EarlyCachePrefetch<Value>?
+
+  fileprivate init(_ url: URL, prefetch: EarlyCachePrefetch<Value>? = nil) {
+    file = .fileStorage(url)
+    self.prefetch = prefetch
+  }
 
   init(_ url: URL) {
-    file = .fileStorage(url)
+    self.init(url, prefetch: nil)
   }
 
   var id: ID { ID(file: file.id) }
 
   func load(context: LoadContext<Value>, continuation: LoadContinuation<Value>) {
     if let waiting: Value = BackgroundFileWriter.shared.waiting(for: id) {
+      prefetch?.discard()
       continuation.resume(returning: waiting)
+      return
+    }
+    if let prefetched = prefetch?.take() {
+      continuation.resume(returning: prefetched)
       return
     }
     file.load(context: context, continuation: continuation)
@@ -827,6 +862,7 @@ nonisolated struct BackgroundFileStorageKey<Value: Codable & Sendable>: SharedKe
   }
 
   func save(_ value: Value, context _: SaveContext, continuation: SaveContinuation) {
+    prefetch?.discard()
     let file = file
     BackgroundFileWriter.shared.schedule(value, for: id) {
       // `.userInitiated` encodes and writes now, on this (the writer's) queue.

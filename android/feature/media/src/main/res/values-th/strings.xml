@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">แสดงตัวอย่าง</string>
     <string name="media_file_show_source_description">แสดงต้นฉบับ</string>
+    <string name="media_file_markdown_too_large">กำลังแสดงต้นฉบับ — ไฟล์นี้ใหญ่หรือซับซ้อนเกินกว่าจะแสดงตัวอย่างได้</string>
     <string name="media_file_unwrap_lines_description">ไม่ตัดบรรทัด</string>
     <string name="media_file_wrap_lines_description">ตัดบรรทัด</string>
     <string name="media_file_start_pip_description">เริ่มแสดงภาพซ้อนภาพ</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">กำลังดาวน์โหลดเพื่อแชร์</string>
     <string name="media_file_confirm_large_message">ไฟล์นี้มีขนาด %1$s ต้องการดาวน์โหลดเพื่อดูบนอุปกรณ์นี้ไหม?</string>
     <string name="media_file_download">ดาวน์โหลด</string>
+    <string name="media_file_save_to_downloads">บันทึกลงในดาวน์โหลด</string>
+    <string name="media_file_saved_to_downloads">บันทึกลงในดาวน์โหลดแล้ว</string>
+    <string name="media_file_save_failed">บันทึกไฟล์ลงในดาวน์โหลดไม่ได้</string>
     <string name="media_file_open_in_another_app">เปิดในแอปอื่น</string>
     <string name="media_file_no_app_message">ไม่มีแอปบนอุปกรณ์นี้ที่เปิดไฟล์นี้ได้ แชร์ไฟล์เพื่อบันทึกหรือส่งไปที่อื่น</string>
     <string name="media_file_pdf_page_description">หน้า %1$d จาก %2$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">เซิร์ฟเวอร์ส่งคำตอบที่ไม่คาดคิด</string>
     <string name="media_file_error_over_limit">ไฟล์มีขนาดเกินขีดจำกัดการดาวน์โหลด</string>
     <string name="media_file_error_size_unknown">เซิร์ฟเวอร์ไม่ได้แจ้งขนาดไฟล์แนบ</string>
+    <string name="media_file_error_cancelled">การดาวน์โหลดถูกยกเลิก</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">การดาวน์โหลด</string>
     <string name="media_file_downloading">กำลังดาวน์โหลด…</string>
     <string name="media_file_downloading_size">กำลังดาวน์โหลด %1$s</string>
     <string name="media_file_downloading_progress">กำลังดาวน์โหลด %1$s จาก %2$s</string>
@@ -102,6 +108,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">เปิด %1$s</string>
+    <string name="media_inline_audio_error">เล่นเสียงไม่ได้</string>
+    <string name="media_inline_audio_format">เสียง</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">กลับไปที่เซสชัน</string>

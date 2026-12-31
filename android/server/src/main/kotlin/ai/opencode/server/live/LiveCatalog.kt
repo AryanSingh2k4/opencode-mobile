@@ -8,6 +8,7 @@ import ai.opencode.server.internal.list
 import ai.opencode.server.internal.obj
 import ai.opencode.server.internal.req
 import ai.opencode.server.internal.percentEncodePath
+import ai.opencode.server.model.AgentFileReference
 import ai.opencode.server.model.OpenCodeAccount
 import ai.opencode.server.model.OpenCodeAgentMention
 import ai.opencode.server.model.OpenCodeAutocompleteAgent
@@ -30,8 +31,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.net.URI
 import java.text.Collator
 import java.util.Locale
@@ -67,12 +71,24 @@ internal suspend fun requestSwitchAgent(server: OpenCodeServer, sessionID: Strin
 internal suspend fun requestCommands(server: OpenCodeServer, directory: String?): List<OpenCodeAutocompleteCommand> =
     request<DataPayload<List<OpenCodeAutocompleteCommand>>>("/api/command", query = locationQuery(directory), timeout = 20.seconds, server = server).data
 
-internal suspend fun requestFindFiles(server: OpenCodeServer, directory: String, query: String, limit: Int): List<OpenCodeAutocompleteFile> {
-    val items = locationQuery(directory) + listOf("query" to query, "type" to "file", "limit" to limit.toString())
+internal suspend fun requestFindFiles(
+    server: OpenCodeServer,
+    directory: String,
+    query: String,
+    limit: Int,
+    filesOnly: Boolean,
+): List<OpenCodeAutocompleteFile> {
+    val items = locationQuery(directory) + buildList {
+        add("query" to query)
+        if (filesOnly) add("type" to "file")
+        add("limit" to limit.toString())
+    }
     val response = perform("/api/fs/find", query = items, timeout = 15.seconds, server = server)
     val entries = decoded(response.data) { it.obj().req("data") { d -> d.list(::decodeFindEntry) } }
+    val windows = AgentFileReference.isWindowsAbsolute(directory)
     val base = directory.removeSuffix("/")
-    return entries.map { path ->
+    return entries.map { entry ->
+        val path = if (windows) entry.replace('\\', '/') else entry
         val relative = path.removePrefix("/")
         val absolute = if (path.startsWith("/")) path else "$base/$relative"
         OpenCodeAutocompleteFile(relativePath = relative, absolutePath = absolute, directory = directory)
@@ -128,12 +144,64 @@ internal suspend fun requestModelCatalog(server: OpenCodeServer, directory: Stri
                 request<DataPayload<ModelInfoPayload?>>("/api/model/default", query = query, timeout = LOCATION_BOOT_TIMEOUT, server = server)
             } catch (_: OpenCodeClientError) { null }
         }
+        val config = async {
+            try {
+                request<JsonArray>("/api/config", query = query, timeout = LOCATION_BOOT_TIMEOUT, server = server)
+            } catch (_: OpenCodeClientError) { null }
+        }
+        val providers = async {
+            try {
+                request<DataPayload<List<ProviderInfoPayload>>>(
+                    "/api/provider", query = query, timeout = LOCATION_BOOT_TIMEOUT, retry = RetryPolicy.once, server = server,
+                ).data.associate { it.id to it.displayName }
+            } catch (_: OpenCodeClientError) { emptyMap() }
+        }
         val payload = request<DataPayload<List<ModelInfoPayload>>>("/api/model", query = query, timeout = LOCATION_BOOT_TIMEOUT, server = server)
-        val models = payload.data.filter { it.enabled && it.status == "active" }.map { it.model }
-        OpenCodeModelCatalog(models, defaultPayload.await()?.data?.model)
+        val active = payload.data.filter { it.enabled && it.status == "active" }
+        var version = OpenCodeReadCache.shared.serverVersion(server.persistenceID)
+        if (version == null && active.any { it.capabilities?.input?.contains("audio") == true }) {
+            try {
+                version = request<ServerInfoPayload>("/api/info", timeout = 3.seconds, retry = RetryPolicy.once, server = server).version
+                OpenCodeReadCache.shared.storeServerVersion(version, server.persistenceID)
+            } catch (_: OpenCodeClientError) { /* Unknown server: use text. */ }
+        }
+        val names = providers.await()
+        // An unread config counts as naming no model.
+        OpenCodeModelCatalog(
+            active.map { it.model(version, names) },
+            defaultPayload.await()?.data?.model(version, names),
+            config.await()?.let(::configuredModel),
+        )
     }
     OpenCodeReadCache.shared.storeModelCatalog(catalog, key)
     return catalog
+}
+
+/** The `model` the last config document that names one sets (`GET /api/config`). */
+internal fun configuredModel(entries: JsonArray): OpenCodeModelRef? {
+    var configured: OpenCodeModelRef? = null
+    for (entry in entries) {
+        if (entry !is JsonObject || entry["type"] != JsonPrimitive("document")) continue
+        val info = entry["info"] as? JsonObject ?: continue
+        val model = modelSelection(info["model"])
+        if (model != null) configured = model
+    }
+    return configured
+}
+
+/** `{providerID, model, variant}`, or `provider/model#variant` for short. */
+private fun modelSelection(value: JsonElement?): OpenCodeModelRef? {
+    if (value is JsonObject) {
+        val providerID = (value["providerID"] as? JsonPrimitive)?.contentOrNull ?: return null
+        val id = (value["model"] as? JsonPrimitive)?.contentOrNull ?: return null
+        return OpenCodeModelRef(id, providerID, (value["variant"] as? JsonPrimitive)?.contentOrNull)
+    }
+    val text = (value as? JsonPrimitive)?.contentOrNull ?: return null
+    val path = text.substringBefore("#")
+    val providerID = path.substringBefore("/", "")
+    val id = path.substringAfter("/", "")
+    if (providerID.isEmpty() || id.isEmpty()) return null
+    return OpenCodeModelRef(id, providerID, text.substringAfter("#", "").ifEmpty { null })
 }
 
 internal suspend fun requestSwitchModel(server: OpenCodeServer, sessionID: String, model: OpenCodeModelRef) {

@@ -1,3 +1,4 @@
+#if !APP_STORE
 import ComposableArchitecture
 import Foundation
 import Observation
@@ -11,6 +12,7 @@ import UIKit
 @MainActor
 @Observable
 final class PlaygroundFixtureEngine {
+  nonisolated deinit {}  // swiftlang/swift#88036; see ConnectionMonitor
   nonisolated static let server = OpenCodeServer(
     url: "https://playground.opencode.invalid",
     username: "opencode",
@@ -217,3 +219,4 @@ final class PlaygroundFixtureEngine {
     return !Task.isCancelled
   }
 }
+#endif

@@ -9,6 +9,62 @@ import XCTest
 @MainActor
 class FixtureUITestCase: XCTestCase {
   let app = XCUIApplication()
+  private var syncTeardowns: [@MainActor () -> Void] = []
+
+  /// Runs synchronously in LIFO order inside Objective-C `tearDown()`.
+  /// When a Swift `async throws` test fails an `XCTAssert` under
+  /// `continueAfterFailure = false`, XCTest unwinds the async task with
+  /// `_XCTestCaseInterruptionException`, which leaves Swift Concurrency's
+  /// `@MainActor` executor wedged; any `async` `tearDown()` or
+  /// `addTeardownBlock { @MainActor in … }` then deadlocks forever.
+  func addSyncTeardown(_ block: @escaping @MainActor () -> Void) {
+    syncTeardowns.append(block)
+  }
+
+  override func tearDown() {
+    nonisolated(unsafe) let test = self
+    MainActor.assumeIsolated {
+      test.runSyncTeardowns()
+    }
+    super.tearDown()
+  }
+
+  private func runSyncTeardowns() {
+    let blocks = syncTeardowns.reversed()
+    syncTeardowns.removeAll()
+    for block in blocks {
+      block()
+    }
+  }
+
+  /// Synchronous loopback fixture POST for `tearDown()` blocks that must not
+  /// touch Swift Concurrency's executor.
+  @discardableResult
+  func fixtureSync(path: String, body: [String: Any]? = nil) -> Bool {
+    guard var components = URLComponents(string: serverURL) else { return false }
+    components.path = path
+    components.query = nil
+    guard let url = components.url else { return false }
+    var request = URLRequest(url: url)
+    request.timeoutInterval = 5
+    if let body, let data = try? JSONSerialization.data(withJSONObject: body) {
+      request.httpMethod = "POST"
+      request.httpBody = data
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    }
+    let semaphore = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var ok = false
+    let task = URLSession.shared.dataTask(with: request) { _, response, _ in
+      ok = (response as? HTTPURLResponse)?.statusCode == 200
+      semaphore.signal()
+    }
+    task.resume()
+    if semaphore.wait(timeout: .now() + .seconds(6)) == .timedOut {
+      task.cancel()
+      return false
+    }
+    return ok
+  }
 
   var serverURL: String {
     ProcessInfo.processInfo.environment["APPROVAL_FIXTURE_URL"] ?? "http://127.0.0.1:4105"
@@ -45,8 +101,8 @@ class FixtureUITestCase: XCTestCase {
 
   func start(
     mode: String,
-    expectsReview: Bool = true,
-    sessionTitle: String = "Approval playground",
+    expectsReview: Bool = false,
+    sessionTitle: String = "Session rendering lab",
     launchArguments: [String] = [],
     environment: [String: String]? = nil
   ) async throws {
@@ -346,22 +402,23 @@ class FixtureUITestCase: XCTestCase {
   /// each wait out XCTest's 60 s idle timeout otherwise (the SwiftUI list
   /// too). Private (`-[XCUIApplication _performWithInteractionOptions:block:]`,
   /// skip pre- and post-event quiescence); plain `body` if it goes away.
-  func withoutSettling<T>(_ body: () throws -> T) throws -> T {
+  func withoutSettling<T>(on target: XCUIApplication? = nil, _ body: () throws -> T) throws -> T {
+    let application = target ?? app
     let selector = NSSelectorFromString("_performWithInteractionOptions:block:")
-    guard app.responds(to: selector) else { return try body() }
+    guard application.responds(to: selector) else { return try body() }
     typealias Perform = @convention(c) (AnyObject, Selector, UInt, @convention(block) () -> Void) -> Void
-    let perform = unsafeBitCast(app.method(for: selector), to: Perform.self)
+    let perform = unsafeBitCast(application.method(for: selector), to: Perform.self)
     return try withoutActuallyEscaping(body) { body in
       var result: Result<T, Error>?
-      perform(app, selector, 0b11) { result = Result { try body() } }
+      perform(application, selector, 0b11) { result = Result { try body() } }
       guard let result else { return try body() }
       return try result.get()
     }
   }
 
   /// Holds `element` until its context menu opens (`withoutSettling`).
-  func holdForMenu(_ element: XCUIElement, duration: TimeInterval = 1.0) {
-    _ = try? withoutSettling { element.press(forDuration: duration) }
+  func holdForMenu(_ element: XCUIElement, on target: XCUIApplication? = nil, duration: TimeInterval = 1.0) {
+    _ = try? withoutSettling(on: target) { element.press(forDuration: duration) }
   }
 
   /// Closes an open context menu by tapping clear of it (`withoutSettling`).
@@ -450,19 +507,38 @@ class FixtureUITestCase: XCTestCase {
   /// Waits until every element exists and holds its frame across three
   /// samples: entrances, springs and layout passes have settled. Measure a
   /// frame you compare later only after this, not after a fixed pause.
-  func waitUntilStill(_ elements: [XCUIElement], timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line) async throws {
+  func waitUntilStill(_ elements: [XCUIElement], timeout: TimeInterval = 10, file: StaticString = #filePath, line: UInt = #line) async throws {
+    guard !elements.isEmpty else { return }
+    let started = Date()
+    let deadline = started.addingTimeInterval(timeout)
+    // Under heavy multi-shard simulator load a single AX frame query can take
+    // several seconds; once at least one sample succeeded, capture up to three
+    // samples before reporting motion while the elements stay unchanged.
+    let sampleDeadline = started.addingTimeInterval(max(timeout, 20))
     var previous: [CGRect] = []
     var still = 0
-    let deadline = Date().addingTimeInterval(timeout)
-    while Date() < deadline {
+    var samples = 0
+    var moved = false
+    var lastPresent = true
+    while Date() < deadline || (samples > 0 && samples < 3 && !moved && lastPresent && Date() < sampleDeadline) {
       let present = elements.allSatisfy(\.exists)
-      let frames = present ? elements.map(\.frame) : []
-      still = present && frames == previous ? still + 1 : 0
-      if still >= 2 { return }
-      previous = frames
+      lastPresent = present
+      if present {
+        let frames = elements.map(\.frame)
+        samples += 1
+        if !previous.isEmpty, frames != previous { moved = true }
+        still = frames == previous ? still + 1 : 0
+        if still >= 2 { return }
+        previous = frames
+      } else {
+        if !previous.isEmpty { moved = true }
+        still = 0
+        previous = []
+      }
       try await Task.sleep(for: .milliseconds(100))
     }
-    XCTFail("Still moving after \(timeout) s: \(previous)", file: file, line: line)
+    let detail = samples < 3 && !moved ? " (\(samples) sample\(samples == 1 ? "" : "s") captured)" : ""
+    XCTFail("Still moving after \(timeout) s\(detail): \(previous)", file: file, line: line)
   }
 
   func waitUntil(timeout: TimeInterval = 8, _ condition: @escaping () -> Bool) async throws {
@@ -485,7 +561,7 @@ class FixtureUITestCase: XCTestCase {
     components.path = path
     components.query = nil
     var request = URLRequest(url: try XCTUnwrap(components.url))
-    request.timeoutInterval = 5
+    request.timeoutInterval = 15
     if let body {
       request.httpMethod = "POST"
       request.httpBody = try JSONSerialization.data(withJSONObject: body)

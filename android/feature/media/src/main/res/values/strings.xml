@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">Show Preview</string>
     <string name="media_file_show_source_description">Show Source</string>
+    <string name="media_file_markdown_too_large">Showing Source—this file is too large or complex to preview</string>
     <string name="media_file_unwrap_lines_description">Don’t Wrap Lines</string>
     <string name="media_file_wrap_lines_description">Wrap Lines</string>
     <string name="media_file_start_pip_description">Start Picture in Picture</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">Downloading to share</string>
     <string name="media_file_confirm_large_message">This file is %1$s. Download it to view it on this device?</string>
     <string name="media_file_download">Download</string>
+    <string name="media_file_save_to_downloads">Save to Downloads</string>
+    <string name="media_file_saved_to_downloads">Saved to Downloads</string>
+    <string name="media_file_save_failed">Couldn’t save the file to Downloads.</string>
     <string name="media_file_open_in_another_app">Open in Another App</string>
     <string name="media_file_no_app_message">No app on this device can open this file. Share it to save it or send it elsewhere.</string>
     <string name="media_file_pdf_page_description">Page %1$d of %2$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">The server sent an unexpected response.</string>
     <string name="media_file_error_over_limit">The file exceeds the download size limit.</string>
     <string name="media_file_error_size_unknown">The server didn’t report the attachment size.</string>
+    <string name="media_file_error_cancelled">The download was canceled.</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">Downloads</string>
     <string name="media_file_downloading">Downloading…</string>
     <string name="media_file_downloading_size">Downloading %1$s</string>
     <string name="media_file_downloading_progress">Downloading %1$s of %2$s</string>
@@ -103,6 +109,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">Open %1$s</string>
+    <string name="media_inline_audio_error">Couldn’t play audio</string>
+    <string name="media_inline_audio_format">Audio</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">Back to Session</string>

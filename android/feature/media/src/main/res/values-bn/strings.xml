@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">পূর্বরূপ দেখান</string>
     <string name="media_file_show_source_description">সোর্স দেখান</string>
+    <string name="media_file_markdown_too_large">সোর্স দেখানো হচ্ছে—এই ফাইলটি পূর্বরূপ দেখানোর জন্য খুব বড় বা জটিল</string>
     <string name="media_file_unwrap_lines_description">লাইন মোড়াবেন না</string>
     <string name="media_file_wrap_lines_description">লাইন মোড়ান</string>
     <string name="media_file_start_pip_description">পিকচার ইন পিকচার চালু করুন</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">শেয়ার করতে ডাউনলোড হচ্ছে</string>
     <string name="media_file_confirm_large_message">এই ফাইলের আকার %1$s। এই ডিভাইসে দেখতে ডাউনলোড করবেন?</string>
     <string name="media_file_download">ডাউনলোড করুন</string>
+    <string name="media_file_save_to_downloads">ডাউনলোড ফোল্ডারে সংরক্ষণ করুন</string>
+    <string name="media_file_saved_to_downloads">ডাউনলোড ফোল্ডারে সংরক্ষণ করা হয়েছে</string>
+    <string name="media_file_save_failed">ফাইলটি ডাউনলোড ফোল্ডারে সংরক্ষণ করা যায়নি।</string>
     <string name="media_file_open_in_another_app">অন্য অ্যাপে খুলুন</string>
     <string name="media_file_no_app_message">এই ডিভাইসের কোনো অ্যাপ এই ফাইল খুলতে পারে না। সংরক্ষণ করতে বা অন্য কোথাও পাঠাতে শেয়ার করুন।</string>
     <string name="media_file_pdf_page_description">%2$d পাতার মধ্যে %1$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">সার্ভার অপ্রত্যাশিত প্রতিক্রিয়া পাঠিয়েছে।</string>
     <string name="media_file_error_over_limit">ফাইলটি ডাউনলোডের আকারের সীমা ছাড়িয়ে গেছে।</string>
     <string name="media_file_error_size_unknown">সার্ভার সংযুক্তির আকার জানায়নি।</string>
+    <string name="media_file_error_cancelled">ডাউনলোড বাতিল করা হয়েছে।</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">ডাউনলোড</string>
     <string name="media_file_downloading">ডাউনলোড হচ্ছে…</string>
     <string name="media_file_downloading_size">%1$s ডাউনলোড হচ্ছে</string>
     <string name="media_file_downloading_progress">%2$s-এর মধ্যে %1$s ডাউনলোড হচ্ছে</string>
@@ -103,6 +109,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">%1$s খুলুন</string>
+    <string name="media_inline_audio_error">অডিও চালানো যায়নি</string>
+    <string name="media_inline_audio_format">অডিও</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">সেশনে ফিরে যান</string>

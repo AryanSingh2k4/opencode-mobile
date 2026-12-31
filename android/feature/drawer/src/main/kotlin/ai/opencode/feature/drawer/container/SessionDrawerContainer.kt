@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -252,9 +253,12 @@ fun SessionDrawerContainer(
         drawerPrewarmed = true
     }
     val drawerComposed = drawerShows || drawerEverShown[0] || drawerPrewarmed
+    // Derived directly from composable parameters rather than controller's SideEffect-updated vars,
+    // so a rapid sidebar close→reopen while still composed never leaves the sidebar stuck hidden.
+    val sidebarVisible = sidebarShown == true && catchUp == null
     // While it can't show, the composed drawer builds nothing and nothing in it ticks: shut, or a
     // sidebar that's slid away.
-    val drawerHidden = rememberUpdatedState(!drawerShows || (sidebarShown != null && !controller.isSidebarVisible))
+    val drawerHidden = rememberUpdatedState(!drawerShows || (sidebarShown != null && !sidebarVisible))
     // Android: the phone's drawer is a Material modal drawer. It slides in over the session, which
     // stays put under a scrim.
     val modal = sidebarShown == null
@@ -270,12 +274,27 @@ fun SessionDrawerContainer(
     // focus had landed. Moving the focus to this target instead leaves the view's focus alone.
     val focusSink = remember { FocusRequester() }
     var holdsFocus by remember { mutableStateOf(false) }
+    // An unplaced drawer gets no touches, so one touched while open stays placed until the finger lifts.
+    var drawerTouched by remember { mutableStateOf(false) }
 
     Box(
         modifier
             .fillMaxSize()
             .background(colors.canvas)
             .onFocusChanged { holdsFocus = it.hasFocus }
+            // Watched here, not on the drawer, so it adds no touch target over the scrim.
+            .pointerInput(controller) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.none { it.pressed }) {
+                            drawerTouched = false
+                        } else if (motion.isPresented || motion.isCardMoving || controller.isSidebarComposed) {
+                            drawerTouched = true
+                        }
+                    }
+                }
+            }
             .drawerDirectionalPan(
                 regions = panRegions,
                 isDrawerPresented = { motion.isPresented },
@@ -310,7 +329,7 @@ fun SessionDrawerContainer(
         // The modal drawer, over the card; or the sidebar, beside it.
         if (drawerComposed) {
             val hiddenFromAccessibility = !drawerShows || catchUp != null ||
-                if (sidebarShown != null) !controller.isSidebarVisible else motion.isDrawerHiddenFromAccessibility.value
+                if (sidebarShown != null) !sidebarVisible else motion.isDrawerHiddenFromAccessibility.value
             Box(
                 Modifier
                     .width(width)
@@ -320,7 +339,8 @@ fun SessionDrawerContainer(
                     .drawerPanDrawer(panRegions)
                     .layout { measurable, constraints ->
                         val placeable = measurable.measure(constraints)
-                        val placed = drawerShows && (!modal || entering || drawerHeldOpen || motion.isPresented || motion.isCardMoving)
+                        val placed = drawerTouched ||
+                            drawerShows && (!modal || entering || drawerHeldOpen || motion.isPresented || motion.isCardMoving)
                         if (placed) {
                             layout(constraints.maxWidth, constraints.maxHeight) { placeable.placeRelative(0, 0) }
                         } else {

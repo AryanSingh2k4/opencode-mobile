@@ -6,10 +6,13 @@ import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.files.AttachmentFileType
 import ai.opencode.core.log.AppLog
 import ai.opencode.core.strings.localized
+import ai.opencode.server.OpenCodeClient
 import ai.opencode.server.OpenCodeServer
 import ai.opencode.server.model.AgentFileReference
+import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -17,6 +20,7 @@ import android.graphics.ImageDecoder
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -58,6 +63,10 @@ class AgentFileViewerModel(
     private val seed: Bitmap? = null,
     private val images: AgentImageCache = dependency(AgentImageCache),
     private val previews: AgentImagePreviews = dependency(AgentImagePreviews),
+    private val client: OpenCodeClient = dependency(OpenCodeClient),
+    private val downloads: AgentFileDownloads = dependency(AgentFileDownloads),
+    /** Where audio or video starts playing. */
+    private val startPositionMs: Long = 0,
 ) {
     /** The file's one identity across the transcript and the viewer. */
     private val identity: String? = if (reference.kind == AgentFileReference.Kind.Image) AgentImageCache.key(server, reference, directory) else null
@@ -79,7 +88,8 @@ class AgentFileViewerModel(
          */
         class QuickLook(val file: File, val pdf: AgentPdfDocument?) : Content
 
-        class Text(val document: AgentTextDocument) : Content
+        /** [previewTooLarge]: a Markdown file over [markdownPreviewFits]'s budget, shown as source. */
+        class Text(val document: AgentTextDocument, val previewTooLarge: Boolean = false) : Content
 
         /**
          * Rendered like a reply, with the source a toggle away. The Markdown renderer lives in
@@ -129,7 +139,10 @@ class AgentFileViewerModel(
         @Volatile var released = false
     }
 
-    val target: AgentFileReference.Target? get() = reference.target(directory)
+    /** The server's home folder, asked for when the session folder can't place a `~/` path. */
+    private var serverHome: String? by mutableStateOf(null)
+
+    val target: AgentFileReference.Target? get() = reference.target(directory, serverHome)
 
     /** The open file's own folder: a document's relative links and images resolve against it. */
     val fileDirectory: String? get() = target?.let { deletingLastPathComponent(it.absolutePath) }
@@ -145,7 +158,7 @@ class AgentFileViewerModel(
                 val project = lastPathComponent(directory)
                 return if (parent == directory) project else project + parent.drop(directory.length)
             }
-            val home = AgentFileReference.home(this.directory)
+            val home = AgentFileReference.home(this.directory) ?: serverHome
             if (home != null && (parent == home || parent.startsWith("$home/"))) return "~" + parent.drop(home.length)
             return parent
         }
@@ -185,6 +198,19 @@ class AgentFileViewerModel(
         streamLoader = null
     }
 
+    /** Pauses the player and gives the audio back; [resume] takes it again. */
+    fun pause() {
+        ((phase as? Phase.Ready)?.content as? Content.Player)?.player?.pause()
+        releaseAudio()
+    }
+
+    /** Plays again from where it paused, or from the start once it ended. */
+    fun resume() {
+        val player = ((phase as? Phase.Ready)?.content as? Content.Player)?.player ?: return
+        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+        activate(player)
+    }
+
     /** The page is gone for good: frees the player and the PDF renderer. */
     fun release() {
         stop()
@@ -197,9 +223,13 @@ class AgentFileViewerModel(
     }
 
     private val original: AgentFileLoader.Original?
-        get() = AgentFileLoader.original(server, reference, directory)
+        get() = AgentFileLoader.original(server, reference, directory, serverHome)
 
     private suspend fun run(confirmed: Boolean) {
+        // A `~/` path outside a home-like session folder: the home of the server's default folder.
+        if (original == null && reference.isTildePath && serverHome == null) {
+            serverHome = AgentFileReference.home(client.defaultDirectory(server))
+        }
         val original = original
         if (original == null) {
             phase = Phase.Failed(AgentFileError.Unreadable)
@@ -207,6 +237,7 @@ class AgentFileViewerModel(
         }
         // A copy already on screen while the server is asked: a check never blanks it.
         var shown: Phase.Ready? = null
+        var knownSize: Long? = null
         try {
             val identity = identity
             val destination = AgentFileLoader.cacheURL(server, original.cacheKey, reference.name, context.cacheDir)
@@ -227,10 +258,15 @@ class AgentFileViewerModel(
                 shown = phase as? Phase.Ready
                 copyUnchecked = shown != null
             }
-            // A copy on screen is checked by the conditional GET alone.
-            val size = if (shown != null) null else {
+            // A copy on screen is checked by the conditional GET alone; an active download reattaches.
+            val active = if (shown == null && !reference.kind.isTimeBased) downloads.active(destination) else null
+            val size = if (shown != null) {
+                null
+            } else if (active != null) {
+                active.expected
+            } else {
                 if (!confirmed || probe == null) {
-                    if (shown == null) phase = Phase.Opening
+                    phase = Phase.Opening
                     probe = AgentFileLoader.probe(original.request, server)
                 }
                 val probe = probe ?: return
@@ -241,25 +277,31 @@ class AgentFileViewerModel(
                 }
                 val size = downloadSize(probe)
                 if (!confirmed && size != null && size > AgentFileLoader.confirmationBytes) {
-                    if (shown == null) phase = Phase.ConfirmLarge(size)
+                    phase = Phase.ConfirmLarge(size)
                     return
                 }
                 size
             }
-            if (shown == null) phase = Phase.Downloading(0, size)
-            val limit = maxOf(if (confirmed) size ?: 0 else 0, if (shown != null) destination.length() else 0, AgentFileLoader.confirmationBytes)
-            var status = 0
-            // One download per destination at a time: a second reader finds the first's copy fresh.
-            val file = images.exclusive(destination.path) {
-                if (identity != null && destination.isFile && images.isFresh(identity)) {
-                    status = 304
-                    destination
-                } else {
-                    AgentFileLoader.download(original.request, destination, server, maxBytes = limit, onStatus = { status = it }) { received, expected ->
-                        scope.launch { downloaded(received, expected) }
-                    }
+            knownSize = size
+            if (shown == null) phase = Phase.Downloading(active?.received ?: 0, size)
+            val limit = maxOf(if (confirmed || active != null) size ?: 0 else 0, if (shown != null) destination.length() else 0, AgentFileLoader.confirmationBytes)
+            val result = if (identity != null && destination.isFile && images.isFresh(identity)) {
+                AgentFileDownloads.Result(destination, 304)
+            } else {
+                downloads.download(
+                    request = original.request,
+                    destination = destination,
+                    name = reference.name,
+                    server = server,
+                    expectedBytes = size,
+                    maxBytes = limit,
+                    images = images,
+                ) { received, expected ->
+                    scope.launch { downloaded(received, expected) }
                 }
             }
+            val file = result.file
+            val status = result.status
             copyUnchecked = false
             if (identity != null) {
                 images.validated(identity)
@@ -272,6 +314,14 @@ class AgentFileViewerModel(
             }
         } catch (error: CancellationException) {
             throw error
+        } catch (_: AgentFileDownloadCancelled) {
+            if (shown != null) return
+            val total = knownSize
+            phase = if (total != null && total > AgentFileLoader.confirmationBytes) {
+                Phase.ConfirmLarge(total)
+            } else {
+                Phase.Failed(AgentFileError.Network(localized(R.string.media_file_error_cancelled)))
+            }
         } catch (error: AgentFileError) {
             if (error == AgentFileError.NotFound) target?.let { fileChecks.markMissing(server, it.absolutePath) }
             if (shown != null && error != AgentFileError.NotFound) return
@@ -293,8 +343,20 @@ class AgentFileViewerModel(
         shareProgress = ShareProgress(0, probe?.size)
         try {
             val destination = AgentFileLoader.cacheURL(server, original.cacheKey, reference.name, context.cacheDir)
-            val file = AgentFileLoader.download(original.request, destination, server, maxBytes = AgentFileLoader.confirmationBytes) { received, expected ->
-                scope.launch { shareDownloaded(received, expected) }
+            val file = try {
+                downloads.download(
+                    request = original.request,
+                    destination = destination,
+                    name = reference.name,
+                    server = server,
+                    expectedBytes = probe?.size,
+                    maxBytes = AgentFileLoader.confirmationBytes,
+                    images = images,
+                ) { received, expected ->
+                    scope.launch { shareDownloaded(received, expected) }
+                }.file
+            } catch (_: AgentFileDownloadCancelled) {
+                return null
             }
             if (phase !== ready || !scope.isActive) return null
             phase = ready.copy(localFile = file)
@@ -342,7 +404,7 @@ class AgentFileViewerModel(
             AgentFileReference.Kind.Text -> {
                 val name = reference.name
                 val line = reference.line
-                val isMarkdown = AttachmentFileType.fileExtension(name) in AgentTextDocument.markdownExtensions && line == null
+                val isMarkdown = AttachmentFileType.fileExtension(name) in AgentTextDocument.markdownExtensions
                 val content = loadTextContent(file, name, line, isMarkdown)
                 phase = Phase.Ready(content ?: quickLook(file), file)
             }
@@ -366,8 +428,6 @@ class AgentFileViewerModel(
      */
     private fun play(player: ExoPlayer, localFile: File?) {
         ((phase as? Phase.Ready)?.content as? Content.Player)?.player?.takeIf { it !== player }?.release()
-        val audio = playbackAudio
-        val holder = audioHolder ?: AudioHolder().also { audioHolder = it }
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 val cause = error.cause
@@ -377,8 +437,15 @@ class AgentFileViewerModel(
                 }
             }
         })
+        if (startPositionMs > 0) player.seekTo(startPositionMs)
         player.prepare()
         phase = Phase.Ready(Content.Player(player, reference.kind == AgentFileReference.Kind.Audio, localFile == null), localFile)
+        activate(player)
+    }
+
+    private fun activate(player: ExoPlayer) {
+        val audio = playbackAudio
+        val holder = audioHolder ?: AudioHolder().also { audioHolder = it }
         audio.perform {
             val active = if (holder.holder != null) {
                 true
@@ -437,9 +504,58 @@ class AgentFileViewerModel(
             withContext(Dispatchers.Default) {
                 val source = AgentFileLoader.readText(file) ?: return@withContext null
                 val document = AgentTextDocument.of(source, fileName, focusLine)
-                val renderMarkdown = isMarkdown && !document.usesLazyTextView
-                if (renderMarkdown) Content.Markdown(source, document) else Content.Text(document)
+                if (!isMarkdown) return@withContext Content.Text(document)
+                if (markdownPreviewFits(source)) Content.Markdown(source, document) else Content.Text(document, previewTooLarge = true)
             }
+
+        /**
+         * Whether a Markdown file is small and plain enough to preview: the preview lays out block
+         * by block, but each table and paragraph lays out whole. Counts bytes, lines, line length,
+         * table cells (pipes) and backticks without parsing.
+         */
+        internal fun markdownPreviewFits(source: String): Boolean {
+            val bytes = source.encodeToByteArray()
+            if (bytes.size > MARKDOWN_PREVIEW_MAX_BYTES) return false
+            var lines = 1
+            var lineBytes = 0
+            var pipes = 0
+            var cells = 0
+            var tableCells = 0
+            var ticks = 0
+            for (byte in bytes) {
+                if (byte == NEWLINE) {
+                    lines += 1
+                    if (lines > MARKDOWN_PREVIEW_MAX_LINES) return false
+                    // A line without a pipe ends the table.
+                    if (pipes == 0) tableCells = 0
+                    lineBytes = 0
+                    pipes = 0
+                    continue
+                }
+                lineBytes += 1
+                if (lineBytes > AgentTextDocument.maxParagraphBytes) return false
+                if (byte == PIPE) {
+                    val added = if (pipes == 0) 2 else 1
+                    cells += added
+                    tableCells += added
+                    pipes += 1
+                    if (cells > MARKDOWN_PREVIEW_MAX_CELLS || tableCells > MARKDOWN_PREVIEW_MAX_TABLE_CELLS || pipes >= MARKDOWN_PREVIEW_MAX_COLUMNS) return false
+                } else if (byte == BACKTICK) {
+                    ticks += 1
+                    if (ticks > MARKDOWN_PREVIEW_MAX_CELLS) return false
+                }
+            }
+            return true
+        }
+
+        private const val MARKDOWN_PREVIEW_MAX_BYTES = 768 * 1024
+        private const val MARKDOWN_PREVIEW_MAX_LINES = 4_096
+        private const val MARKDOWN_PREVIEW_MAX_CELLS = 12_288
+        private const val MARKDOWN_PREVIEW_MAX_TABLE_CELLS = 2_000
+        private const val MARKDOWN_PREVIEW_MAX_COLUMNS = 32
+        private const val NEWLINE: Byte = 0x0A
+        private const val PIPE: Byte = 0x7C
+        private const val BACKTICK: Byte = 0x60
 
         /** NSString `deletingLastPathComponent`. */
         internal fun deletingLastPathComponent(path: String): String {
@@ -542,13 +658,11 @@ class AgentPdfDocument private constructor(
     }
 }
 
-/**
- * Hands a downloaded file to the share sheet, or to another app for a document Android can't
- * preview, through this module's FileProvider.
- */
+/** Shares cached files through FileProvider or saves them to Downloads. */
 class AgentFileShareClient(
     val share: (file: File, mime: String) -> Boolean,
     val view: (file: File, mime: String) -> Boolean,
+    val saveToDownloads: suspend (file: File, mime: String) -> Unit = { _, _ -> },
 ) {
     companion object Key : DependencyKey<AgentFileShareClient> {
         override val liveValue: AgentFileShareClient by lazy {
@@ -574,6 +688,30 @@ class AgentFileShareClient(
                         send.clipData = ClipData.newRawUri(file.name, uri)
                         start(Intent.createChooser(send, null))
                     } ?: false
+                },
+                saveToDownloads = { file, mime ->
+                    withContext(Dispatchers.IO) {
+                        val resolver = context.contentResolver
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                            put(MediaStore.Downloads.MIME_TYPE, mime)
+                            put(MediaStore.Downloads.IS_PENDING, 1)
+                        }
+                        val item = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+                        try {
+                            checkNotNull(resolver.openOutputStream(item)).use { output ->
+                                file.inputStream().use { it.copyTo(output) }
+                            }
+                            ensureActive()
+                            values.clear()
+                            values.put(MediaStore.Downloads.IS_PENDING, 0)
+                            check(resolver.update(item, values, null, null) == 1)
+                        } catch (error: Throwable) {
+                            runCatching { resolver.delete(item, null, null) }
+                            throw error
+                        }
+                    }
+                    start(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
                 },
                 view = { file, mime ->
                     runCatching { uri(file) }.getOrNull()?.let { uri ->

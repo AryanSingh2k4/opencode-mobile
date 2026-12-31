@@ -80,6 +80,9 @@ extension SessionView {
         ForEach(store.pendingFiles) { file in
           pendingFileChip(file)
         }
+        ForEach(store.pendingQuotes) { quote in
+          pendingQuoteChip(quote)
+        }
         if locationGate.isMounted {
           pendingLocationCard
             .frame(height: attachmentRowHeight, alignment: .bottom)
@@ -203,7 +206,57 @@ extension SessionView {
     )
   }
 
+  @ViewBuilder
   private func pendingFileChip(_ file: ComposerFileAttachment) -> some View {
+    if let poster = file.poster, ComposerPhotoViewer.isVisualFile(file), !file.isFailed {
+      pendingVideoTile(file, poster: poster)
+    } else {
+      pendingFileCard(file)
+    }
+  }
+
+  /// A Photos video, drawn like a photo tile with its duration badge (as a
+  /// grid video's still was) while its movie uploads. A failed upload falls
+  /// back to the file card, which says why and retries.
+  private func pendingVideoTile(_ file: ComposerFileAttachment, poster: Data) -> some View {
+    let mediaID = ComposerPhotoViewer.mediaID(file.id)
+    let viewing = ComposerPhotoViewer.isShowing(file.id)
+    let duration = file.videoDuration.map(LibraryPhoto.formatDuration)
+    return removableAttachment(
+      label: file.isUploading ? "Cancel upload of \(file.name)" : "Remove \(file.name)",
+      identifier: "remove-pending-file-\(file.name)",
+      viewing: viewing,
+      onRemove: { _ = store.send(.fileRemoved(file.id)) }
+    ) {
+      Button {
+        presentComposerPhoto(file.id)
+      } label: {
+        GrowingAttachmentImage(id: file.id.uuidString, data: poster, height: attachmentRowHeight)
+          .overlay(alignment: .bottomLeading) {
+            if let duration { VideoDurationBadge(duration: duration) }
+          }
+          .overlay {
+            if file.isUploading {
+              ProgressView(value: file.progress)
+                .progressViewStyle(.circular)
+                .tint(.white)
+                .accessibilityHidden(true)
+            }
+          }
+          .clipShape(.rect(cornerRadius: attachmentRadius, style: .continuous))
+          .mediaZoomSource(id: mediaID, cornerRadius: attachmentRadius)
+          .contentShape(.rect)
+      }
+      .buttonStyle(ComposerPhotoViewer.TileButtonStyle())
+      .opacity(viewing ? 0 : 1) // tap-target: ok shows full screen meanwhile; its remove button hides from VoiceOver too
+      .accessibilityLabel("Video attachment \(file.name)")
+      .accessibilityValue(file.isUploading ? "\(duration ?? ""), uploading, \(ComposerFileChip.percent(file.progress))" : duration ?? "")
+      .accessibilityHint("Opens the video full screen")
+      .accessibilityIdentifier("pending-file-\(file.name)")
+    }
+  }
+
+  private func pendingFileCard(_ file: ComposerFileAttachment) -> some View {
     removableAttachment(
       label: file.isUploading ? "Cancel upload of \(file.name)" : "Remove \(file.name)",
       identifier: "remove-pending-file-\(file.name)",
@@ -221,6 +274,73 @@ extension SessionView {
   }
 
   /// A long paste, sent as a text file; a tap reads it.
+  func activeCommentingQuote(blocked: Bool) -> ComposerQuote? {
+    guard !blocked, let commentingQuoteID else { return nil }
+    return store.pendingQuotes.first { $0.id == commentingQuoteID }
+  }
+
+  func composerOrQuoteComment(_ commentingQuote: ComposerQuote?) -> some View {
+    let isCommenting = commentingQuote != nil
+    return ZStack(alignment: .bottom) {
+      CollapsedWhenHidden(isHidden: isCommenting) {
+        composer
+          .composerSwap(reducedMotion: reducedMotion)
+      }
+      .opacity(isCommenting ? 0 : 1)
+      .allowsHitTesting(!isCommenting)
+      .accessibilityHidden(isCommenting)
+
+      QuoteCommentComposer(
+        quote: commentingQuote,
+        onKeep: { id, comment in
+          store.send(.quoteCommented(id: id, comment: comment))
+        },
+        onSave: { id, comment in
+          store.send(.quoteCommented(id: id, comment: comment))
+          commentingQuoteID = nil
+          focusComposer()
+        },
+        onCancel: {
+          commentingQuoteID = nil
+          focusComposer()
+        }
+      )
+    }
+    .onChange(of: store.quoteCommentRequest) { _, requestedID in
+      guard let requestedID, onCatchUpOpen == nil, !floatingCallCovers else { return }
+      guard store.pendingQuotes.contains(where: { $0.id == requestedID }) else { return }
+      commentingQuoteID = requestedID
+    }
+    .onChange(of: store.navigationID) { _, _ in
+      commentingQuoteID = nil
+    }
+    .onChange(of: store.pendingQuotes.map(\.id)) { _, ids in
+      if let commentingQuoteID, !ids.contains(commentingQuoteID) {
+        self.commentingQuoteID = nil
+      }
+    }
+  }
+
+  private func pendingQuoteChip(_ quote: ComposerQuote) -> some View {
+    removableAttachment(
+      label: "Remove Quote",
+      identifier: "remove-quote-\(quote.id)",
+      onRemove: { _ = store.send(.quoteRemoved(quote.id)) }
+    ) {
+      QuoteCard(
+        text: quote.text,
+        comment: quote.comment,
+        offersComment: true,
+        fill: Color(.secondarySystemFill),
+        cornerRadius: attachmentRadius,
+        titleTrailingInset: 22,
+        identifier: "composer-quote-\(quote.id)"
+      ) {
+        commentingQuoteID = quote.id
+      }
+    }
+  }
+
   private func pastedTextChip(_ text: String, summary: PastedTextSummary, attachment: OpenCodeOutgoingAttachment, index: Int) -> some View {
     removableAttachment(
       label: "Remove \(PastedText.name)",
@@ -327,7 +447,7 @@ extension SessionView {
       viewerStore,
       reducesMotion: reducedMotion,
       flightAccessories: { [store] mediaID in
-        ComposerPhotoViewer.flightAccessories(mediaID: mediaID, attachments: store.pendingAttachments)
+        ComposerPhotoViewer.flightAccessories(mediaID: mediaID, attachments: store.pendingAttachments, files: store.pendingFiles)
       },
       onDismiss: {
         guard restoresFocus, sameComposer(since: identity), !store.hasPendingRequests else { return }
@@ -390,13 +510,11 @@ extension SessionView {
 
   /// `arrival`: each attachment lands on it (the composer grows to take it).
   /// `quiet`: the press that started it already played its haptic.
-  /// `videoDurations`: attachments that are a library video's frame.
   func startImageImport(
     _ sources: [ComposerImageSource],
     batch batchID: UUID = UUID(),
     arrival: Animation? = nil,
     quiet: Bool = false,
-    libraryVideos: [UUID: LibraryPhoto] = [:],
     onAdded: (() -> Void)? = nil
   ) {
     let identity = store.taskIdentity
@@ -405,11 +523,6 @@ extension SessionView {
       sources,
       onAttachment: { attachment in
         guard sameComposer(since: identity) else { return }
-        var attachment = attachment
-        if let video = libraryVideos[attachment.id] {
-          attachment.videoDuration = video.videoDuration
-          attachment.localVideoAssetIdentifier = video.id
-        }
         withAnimation(arrival) {
           _ = store.send(quiet ? .composerAttachments(.attachmentLanded(attachment)) : .attachmentAdded(attachment))
           photoFlights.attachmentsChanged(store.pendingAttachments.map(\.id))

@@ -8,6 +8,7 @@ import ai.opencode.feature.session.SessionFeature.Action
 import ai.opencode.feature.session.SessionFeature.State
 import ai.opencode.feature.session.SessionFeatureTestsSendingSupport.Gate
 import ai.opencode.feature.session.SessionFeatureTestsSendingSupport.assertEquals
+import ai.opencode.feature.session.SessionFeatureTestsSendingSupport.assertNotNull
 import ai.opencode.feature.session.SessionFeatureTestsSendingSupport.assertNull
 import ai.opencode.feature.session.SessionFeatureTestsSendingSupport.assertTrue
 import ai.opencode.feature.session.SessionTestSupport.Harness
@@ -202,7 +203,12 @@ class ModelPickerTests {
         // request cleanly rather than returning `.none`.
         store.send(Action.ModelButtonTapped) { it.copy(activePicker = State.ActivePicker.model) }
         store.receive(Action.ModelsResponse::class) {
-            it.copy(isLoadingModels = false, models = listOf(cirrusZen, basalt), currentModel = cirrusZen.ref)
+            it.copy(
+                isLoadingModels = false,
+                models = listOf(cirrusZen, basalt),
+                currentModel = cirrusZen.ref,
+                agentSelection = it.agentSelection.copy(defaultModel = cirrusZen),
+            )
         }
         store.state.assertRemembersModelNames(listOf(cirrusZen, basalt))
         assertEquals(2, attempts.value)
@@ -241,7 +247,9 @@ class ModelPickerTests {
         store.send(Action.ModelsChanged)
         firstStarted.await()
         store.send(Action.ModelsChanged)
-        store.receive(Action.ModelsResponse::class) { it.copy(models = listOf(cirrusZen, basalt)) }
+        store.receive(Action.ModelsResponse::class) {
+            it.copy(models = listOf(cirrusZen, basalt), agentSelection = it.agentSelection.copy(defaultModel = cirrusZen))
+        }
         store.state.assertRemembersModelNames(listOf(cirrusZen, basalt))
         assertEquals(2, attempts.value)
         assertTrue(firstCancelled.value)
@@ -271,7 +279,12 @@ class ModelPickerTests {
         shouldFail.setValue(false)
         store.send(Action.ModelListOpened) { it.copy(isLoadingModels = true, modelsLoadError = null) }
         store.receive(Action.ModelsResponse::class) {
-            it.copy(isLoadingModels = false, models = listOf(cirrusZen), currentModel = cirrusZen.ref)
+            it.copy(
+                isLoadingModels = false,
+                models = listOf(cirrusZen),
+                currentModel = cirrusZen.ref,
+                agentSelection = it.agentSelection.copy(defaultModel = cirrusZen),
+            )
         }
         store.state.assertRemembersModelNames(listOf(cirrusZen))
     }
@@ -321,6 +334,20 @@ class ModelPickerTests {
         assertEquals("high", store.state.modelVariants.value[argon.id])
         assertEquals("Gemini 4 Argon", store.state.modelPicker.currentModelShortName)
         assertEquals("High", store.state.modelPicker.currentChipLevelLabel)
+    }
+
+    /** The chip shows no level word at the model's default level, so a long model name isn't cut off for "Default". */
+    @Test
+    fun theChipHidesTheDefaultLevelWord() = sessionTest { h ->
+        val atDefault = h.state(model = astra.ref(variant = null)).copy(models = listOf(astra, haiku))
+        assertNotNull(atDefault.modelPicker.currentLevelScale)
+        assertNull(atDefault.modelPicker.currentChipLevelLabel)
+
+        val atHigh = h.state(model = astra.ref(variant = "high")).copy(models = listOf(astra))
+        assertEquals("High", atHigh.modelPicker.currentChipLevelLabel)
+
+        val noLevels = h.state(model = haiku.ref(variant = null)).copy(models = listOf(haiku))
+        assertNull(noLevels.modelPicker.currentChipLevelLabel)
     }
 
     @Test

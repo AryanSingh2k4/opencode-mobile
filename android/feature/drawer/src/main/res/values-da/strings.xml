@@ -22,6 +22,12 @@
     <string name="drawer_new_session">Ny session</string>
     <string name="drawer_start_voice_call_description">Start taleopkald</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Sessioner</string>
+    <string name="drawer_shortcut_search">Søg i sessioner</string>
+    <string name="drawer_shortcut_previous">Forrige session</string>
+    <string name="drawer_shortcut_next">Næste session</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Arkiveret</string>
     <string name="drawer_archived_search_placeholder">Søg i arkiverede</string>
@@ -38,7 +44,6 @@
     <string name="drawer_mark_as_unread">Markér som ulæst</string>
     <string name="drawer_mute">Slå notifikationer fra</string>
     <string name="drawer_unmute">Slå notifikationer til</string>
-    <string name="drawer_hide">Skjul</string>
     <string name="drawer_unhide">Vis igen</string>
     <string name="drawer_move_up">Flyt op</string>
     <string name="drawer_move_down">Flyt ned</string>
@@ -142,6 +147,7 @@
         <item quantity="one">Kunne ikke slette %1$d session</item>
         <item quantity="other">Kunne ikke slette %1$d sessioner</item>
     </plurals>
+    <string name="drawer_rename_session_error">Kunne ikke omdøbe “%1$s”</string>
     <string name="drawer_archive_error">Kunne ikke arkivere “%1$s”</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">Kunne ikke arkivere %1$d session</item>
