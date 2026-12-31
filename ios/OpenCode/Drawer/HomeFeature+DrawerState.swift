@@ -525,7 +525,7 @@ extension HomeFeature.State {
     let parents = knownParents
     var target: Set<String> = [sessionID]
     if inFlight {
-      for childID in parents.keys where SessionActivity.ancestors(of: [childID], parents: parents).contains(sessionID) {
+      for childID in parents.keys where SessionActivity.hasAncestor(sessionID, above: childID, parents: parents) {
         target.insert(childID)
       }
       deletedSessionsDuringJobsRefresh.formUnion(target)
@@ -770,7 +770,7 @@ extension HomeFeature.State {
     at date: @autoclosure () -> Date
   ) -> String? {
     guard let detail, detail.isAwaitingReply,
-          action == .browser(.askSent)
+          action.isBrowserAskSent
             ? detail.browser.askDraft.isEmpty
             : action.sendsComposer && !detail.hasPromptContent && !detail.isAnsweringRequest && !detail.sentSideQuestion,
           let rootID = sessionDetail?.familyRootID ?? sessionDetail?.session?.id ?? detail.familyRootID ?? detail.session?.id
@@ -793,11 +793,13 @@ extension HomeFeature.State {
     guard !sessionIDs.isEmpty else { return false }
     let parents = parents ?? knownParents
     var changed = false
+    var merged = activeSessionParents
     for (childID, parentID) in SessionActivity.ancestry(of: sessionIDs, parents: parents)
-    where activeSessionParents[childID] != parentID {
-      activeSessionParents[childID] = parentID
+    where merged[childID] != parentID {
+      merged[childID] = parentID
       changed = true
     }
+    if changed { activeSessionParents = merged }
     return changed
   }
 }
@@ -810,5 +812,11 @@ extension SessionFeature.Action {
     case .sendTapped, .queueTapped, .deferredSendReady, .sharedSendRequested: true
     default: false
     }
+  }
+
+  /// Matched by pattern: comparing whole actions with `==` can overflow the
+  /// 1 MB device stack this deep in the reducer chain.
+  var isBrowserAskSent: Bool {
+    if case .browser(.askSent) = self { true } else { false }
   }
 }

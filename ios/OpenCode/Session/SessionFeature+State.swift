@@ -224,7 +224,8 @@ extension SessionFeature.State {
       let broker = VoiceBroker(
         choice: voiceServer, provider: serverVoiceProvider, connected: server, saved: VoiceFeature.savedServers,
         readiness: VoiceReadiness(
-          answers: voiceModelsByServer, support: serverVoiceSupportByServer, hasPhoneKey: hasOpenAIKey, engine: voiceEngine
+          answers: voiceModelsByServer, support: serverVoiceSupportByServer, hasPhoneKey: hasOpenAIKey, engine: voiceEngine,
+          modelChoice: serverVoiceModelChoice
         )
       )
       return broker.route(
@@ -346,7 +347,7 @@ extension SessionFeature.State {
       return familySessions.filter { member in
         member.id != selectedID
           && busy.contains(member.id)
-          && SessionActivity.ancestors(of: [member.id], parents: parents).contains(selectedID)
+          && SessionActivity.hasAncestor(selectedID, above: member.id, parents: parents)
       }.sorted { $0.id < $1.id }
     }
 
@@ -364,7 +365,7 @@ extension SessionFeature.State {
     func runningJobIDs(inTreeOf sessionID: String) -> [String] {
       let parents = familyParents
       return jobs.values
-        .filter { SessionActivity.ancestors(of: [$0.ownerSessionID], parents: parents).contains(sessionID) }
+        .filter { $0.ownerSessionID == sessionID || SessionActivity.hasAncestor(sessionID, above: $0.ownerSessionID, parents: parents) }
         .map(\.id).sorted()
     }
 
