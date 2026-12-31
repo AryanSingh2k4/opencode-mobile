@@ -8,10 +8,7 @@ final class TitleLoadingTests: SessionLabUITestCase {
   private var title: XCUIElement { app.buttons["session-title"] }
 
   private func openLab() async throws {
-    try await start(
-      mode: "complete", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: ["-lab-interface-style", "dark"]
-    )
+    try await start(mode: "complete", launchArguments: ["-lab-interface-style", "dark"])
     try await waitUntil(timeout: 10) { self.title.label.hasPrefix("Session rendering lab") }
     try await Task.sleep(for: .seconds(1))
   }
@@ -120,7 +117,10 @@ final class TitleLoadingTests: SessionLabUITestCase {
   /// reads again at once: one continuous cue, not two.
   func testBackToBackReadsBreatheAsOne() async throws {
     try await openLab()
-    let samples = try await resume(ms: 300, eventMs: 800, watch: 3.5)
+    // Stay above resyncCueDelay (350 ms) so the first read reliably shows the
+    // cue, while keeping the stream handshake inside resyncCueMinimum (900 ms)
+    // so the reconnect read continues the same cue instead of starting a second.
+    let samples = try await resume(ms: 500, eventMs: 800, watch: 4.0)
     XCTAssertEqual(cues(samples), 1, "Back-to-back reads keep one cue: \(samples)")
   }
 
@@ -131,7 +131,7 @@ final class TitleLoadingTests: SessionLabUITestCase {
     let styles = ProcessInfo.processInfo.environment["TITLE_LOOK_STYLES"]?.split(separator: ",").map(String.init)
     for style in styles ?? ["breathing", "shimmer", "phosphor", "wave"] {
       try await start(
-        mode: "complete", expectsReview: false, sessionTitle: "Session rendering lab",
+        mode: "complete",
         launchArguments: ["-lab-interface-style", "dark", "-lab-title-loading-style", style]
       )
       try await waitUntil(timeout: 10) { self.title.label.hasPrefix("Session rendering lab") }
@@ -153,7 +153,7 @@ final class TitleLoadingTests: SessionLabUITestCase {
   /// Under Reduce Motion, a slow read eases to a steady dim and returns to full.
   func testReduceMotionDimsSteadilyAndSettlesToFull() async throws {
     try await start(
-      mode: "complete", expectsReview: false, sessionTitle: "Session rendering lab",
+      mode: "complete",
       launchArguments: ["-lab-interface-style", "dark", "-lab-reduce-motion", "YES"]
     )
     try await waitUntil(timeout: 10) { self.title.label.hasPrefix("Session rendering lab") }
@@ -312,10 +312,7 @@ final class TitleLoadingCompareTests: SessionLabUITestCase {
   func testTitleLoadingOptions() async throws {
     let afterStyle = ProcessInfo.processInfo.environment["LAB_COMPARE_AFTER_TITLE_STYLE"]
     let style = LabCompare.side == "after" ? afterStyle : nil
-    try await start(
-      mode: "complete", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: style.map { ["-lab-title-loading-style", $0] } ?? []
-    )
+    try await start(mode: "complete", launchArguments: style.map { ["-lab-title-loading-style", $0] } ?? [])
     try await waitUntil(timeout: 10) { self.title.label.hasPrefix("Session rendering lab") }
     try await waitUntilStill([title])
     try await Task.sleep(for: .seconds(1))
@@ -358,7 +355,7 @@ final class TitleLoadingCompareTests: SessionLabUITestCase {
   }
 
   func testTitleLoading() async throws {
-    try await start(mode: "complete", expectsReview: false, sessionTitle: "Session rendering lab")
+    try await start(mode: "complete")
     try await waitUntil(timeout: 10) { self.title.label.hasPrefix("Session rendering lab") }
     try await waitUntilStill([title])
     try await Task.sleep(for: .seconds(1))

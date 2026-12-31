@@ -13,7 +13,7 @@ nonisolated struct OpenCodeProject: Equatable, Codable, Identifiable, Sendable {
   /// one named by the folder. Sessions start there like in any project.
   static func folder(_ directory: String, among projects: [OpenCodeProject]) -> Self {
     if let known = projects.first(where: { $0.directory == directory }) { return known }
-    let name = ProjectMark.folderName(fromPath: directory)
+    let name = ProjectMark.displayName(name: nil, repository: nil, canonical: directory)
     return Self(id: "folder:" + directory, name: name.isEmpty ? directory : name, directory: directory)
   }
 
@@ -21,12 +21,40 @@ nonisolated struct OpenCodeProject: Equatable, Codable, Identifiable, Sendable {
   /// `/home/kit`, `/root`, `C:\Users\kit`): where sessions land when no
   /// project was chosen, not a project someone works in.
   var isHomeFolder: Bool {
-    var parts = directory.replacingOccurrences(of: "\\", with: "/").split(separator: "/").map { $0.lowercased() }
+    Self.isHomeFolder(directory)
+  }
+
+  static func isHomeFolder(_ directory: String) -> Bool {
+    let parts = normalizedPathParts(directory)
+    return parts.isEmpty || isUserHomeFolderParts(parts)
+  }
+
+  /// A user's home folder (`/Users/kit`, `/home/exedev`, `/root`, `/var/root`,
+  /// `~`, `C:\Users\kit`), excluding bare filesystem roots (`/`, `C:\`) and empty paths.
+  static func isUserHomeFolder(_ directory: String) -> Bool {
+    isUserHomeFolderParts(normalizedPathParts(directory))
+  }
+
+  private static func normalizedPathParts(_ directory: String) -> [String] {
+    var parts = directory
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: "\\", with: "/")
+      .split(separator: "/")
+      .map { $0.lowercased() }
     if let drive = parts.first, drive.count == 2, drive.hasSuffix(":") { parts.removeFirst() }
+    return parts
+  }
+
+  private static let nonPersonalHomeFolders: Set<String> = [
+    "shared", "public", "guest", "default", "all users",
+  ]
+
+  private static func isUserHomeFolderParts(_ parts: [String]) -> Bool {
     switch parts.count {
-    case 0: return true
     case 1: return parts[0] == "root" || parts[0] == "~"
-    case 2: return parts[0] == "users" || parts[0] == "home" || parts == ["var", "root"]
+    case 2:
+      if parts == ["var", "root"] { return true }
+      return (parts[0] == "users" || parts[0] == "home") && !nonPersonalHomeFolders.contains(parts[1])
     default: return false
     }
   }
@@ -37,6 +65,13 @@ nonisolated struct OpenCodeProject: Equatable, Codable, Identifiable, Sendable {
 nonisolated struct OpenCodeDirectoryListing: Equatable, Sendable {
   var directory: String
   var folders: [String]
+}
+
+/// One entry in a folder on a paired machine, as a full machine path
+/// (`GET /api/experimental/machine/file/list`).
+nonisolated struct OpenCodeMachineFile: Equatable, Sendable {
+  var path: String
+  var isDirectory: Bool
 }
 
 nonisolated struct OpenCodeModelRef: Hashable, Codable, Sendable {
@@ -65,6 +100,10 @@ nonisolated struct OpenCodeModel: Equatable, Identifiable, Sendable {
   /// `canonical`: the provider this one stands for (a Console connection's
   /// `console-…` names its upstream), for its icon.
   var canonicalProviderID: String? = nil
+  var providerName: String? = nil
+
+  /// The server's `/api/provider` name, else the raw ID, as on desktop.
+  var providerTitle: String { providerName ?? providerID }
 
   /// The catalog key: unique per provider, unlike `modelID`, which entries
   /// such as a model and its Fast mode share.
@@ -239,6 +278,18 @@ nonisolated struct OpenCodeSession: Equatable, Codable, Identifiable, Sendable {
   var revertMessageID: String? = nil
   /// When the session was archived (`time.archived`); nil while it isn't.
   var archivedMilliseconds: Int64? = nil
+  /// When the current run started (`time.busy`), used to sort Running oldest first.
+  var busyMilliseconds: Int64? = nil
+  /// How the last completed run ended (`succeeded`, `failed`, `interrupted`).
+  var outcome: String? = nil
+}
+
+/// Pending-request roots split by kind so questions sort before approvals.
+nonisolated struct OpenCodeAttention: Equatable, Sendable {
+  var approvals: Set<String> = []
+  /// Roots with a pending form/question and no pending permission approval.
+  var questions: Set<String> = []
+  var all: Set<String> { approvals.union(questions) }
 }
 
 nonisolated extension OpenCodeSession {
@@ -266,6 +317,8 @@ nonisolated extension OpenCodeSession {
     alwaysNotify = try container.decodeIfPresent(Bool.self, forKey: .alwaysNotify) ?? false
     revertMessageID = try container.decodeIfPresent(String.self, forKey: .revertMessageID)
     archivedMilliseconds = try container.decodeIfPresent(Int64.self, forKey: .archivedMilliseconds)
+    busyMilliseconds = try container.decodeIfPresent(Int64.self, forKey: .busyMilliseconds)
+    outcome = try container.decodeIfPresent(String.self, forKey: .outcome)
   }
 }
 
@@ -339,10 +392,35 @@ nonisolated struct OpenCodeJob: Equatable, Identifiable, Sendable {
   var sessionID: String
   var childSessionID: String? = nil
   var isRunning = true
+  /// Whether a shell job stays running after the task ends (such as a dev server).
+  var isPersistent = false
   var startedAt: Date? = nil
 
   /// A subagent job belongs to the child it runs.
   var ownerSessionID: String { kind == .subagent ? childSessionID ?? sessionID : sessionID }
+
+  /// Background work that keeps a session Working after its execution ends,
+  /// matching desktop: running Code Mode scripts and non-persistent shells.
+  /// Persistent shells, image/video jobs, subagent jobs (tracked via their
+  /// own session execution), and unknown kinds do not count here.
+  var isWorkingBackground: Bool {
+    guard isRunning else { return false }
+    switch kind {
+    case .codemode: return true
+    case .shell: return !isPersistent
+    case .subagent, .image, .video, nil: return false
+    }
+  }
+}
+
+/// What a session is working towards, from the server's goal plugin.
+nonisolated struct OpenCodeGoal: Equatable, Decodable, Sendable {
+  enum Status: String, Equatable, Decodable, Sendable { case active, paused, complete }
+
+  var objective: String
+  var status: Status
+  /// Why it was paused, or how it was reached.
+  var reason: String? = nil
 }
 
 /// A backgrounded Code Mode script's row: its first line, or its job's ID.
@@ -398,16 +476,29 @@ nonisolated enum SessionActivity {
   }
 
   static func ancestors(of active: Set<String>, parents: [String: String]) -> Set<String> {
+    guard !active.isEmpty, !parents.isEmpty else { return active }
     var busy = active
     for id in active {
       var current = id
-      var visited: Set<String> = [id]
-      while let parent = parents[current], visited.insert(parent).inserted {
-        busy.insert(parent)
-        current = parent
-      }
+      // A parent already in `busy` has its own chain walked, now or later.
+      while let parent = parents[current], busy.insert(parent).inserted { current = parent }
     }
     return busy
+  }
+
+  /// Whether `ancestor` is above `id` on its chain, without building a set.
+  /// `id` itself doesn't count. No chain is longer than `parents`, so the
+  /// walk ends on a cycle.
+  static func hasAncestor(_ ancestor: String, above id: String, parents: [String: String]) -> Bool {
+    guard ancestor != id else { return false }
+    var current = id
+    var remaining = parents.count
+    while remaining > 0, let parent = parents[current] {
+      if parent == ancestor { return true }
+      current = parent
+      remaining -= 1
+    }
+    return false
   }
 
   /// The parent links on the chains above `active`: all a cache needs.

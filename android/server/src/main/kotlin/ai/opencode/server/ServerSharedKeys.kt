@@ -14,6 +14,7 @@ import ai.opencode.core.sharing.SharedStore
 import ai.opencode.core.sharing.installHistory
 import ai.opencode.core.sharing.shared
 import ai.opencode.server.model.OpenCodeHomeSnapshot
+import ai.opencode.server.model.OpenCodeModelRef
 import ai.opencode.server.model.OpenCodeSession
 import ai.opencode.server.model.OpenCodeTranscriptItem
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +47,10 @@ data class CachedHomeSnapshot(
     /** When the snapshot's running state was last known live; a cold launch shows it only while fresh. */
     @Serializable(with = InstantSerializer::class) val capturedAt: Instant? = null,
 )
+
+/** An agent pick waiting for a session's next send. [over] is the agent the session ran as when it was picked. */
+@Serializable
+data class StoredAgentPick(val agent: String, val over: String? = null)
 
 /** The transcript cache: the last windows of recently opened sessions, bounded in count, age and bytes. */
 @Serializable
@@ -153,7 +158,7 @@ data class CachedTranscriptSnapshots(
         val retained = mutableListOf<ByteArray>()
         for (entry in entries.take(MAXIMUM_ENTRIES)) {
             val separator = if (retained.isEmpty()) 0 else 1
-            val encoded = try { encodedWithin(entry, MAXIMUM_BYTES - bytes - separator) } catch (_: Exception) { continue } ?: break
+            val encoded = try { encodedWithin(entry, MAXIMUM_BYTES - bytes - separator) } catch (_: Exception) { continue } ?: continue
             retained += encoded
             bytes += encoded.size + separator
         }
@@ -472,8 +477,18 @@ object ServerSharedKeys {
         emptyList(),
     )
 
-    /** Agent Selection: the agent picked in each session. */
-    val sessionAgents = SharedKey.fileStorage<Map<String, String>>(FileDirectory.Documents, "session-agents.json", emptyMap())
+    /** Agent Selection: the agent picked in each session that still waits to be applied. */
+    val sessionAgents = SharedKey.fileStorage<Map<String, StoredAgentPick>>(FileDirectory.Documents, "waiting-session-agents.json", emptyMap())
+
+    /** The picks builds before [sessionAgents] kept, applied ones included. */
+    val legacySessionAgents = SharedKey.fileStorage<Map<String, String>>(FileDirectory.Documents, "session-agents.json", emptyMap())
+
+    /** The model each agent left in a session goes back to, by session and then agent. */
+    val sessionAgentModels = SharedKey.fileStorage<Map<String, Map<String, OpenCodeModelRef>>>(
+        FileDirectory.Documents,
+        "session-agent-models.json",
+        emptyMap(),
+    )
 
     /** Each saved server's last Home snapshot, keyed by its persistence ID. */
     val cachedHomeSnapshots = SharedKey.fileStorage<Map<String, CachedHomeSnapshot>>(FileDirectory.Caches, "home-snapshots.json", emptyMap())

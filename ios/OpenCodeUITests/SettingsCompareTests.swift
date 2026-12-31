@@ -25,8 +25,7 @@ final class SettingsCompareTests: SessionLabUITestCase {
   /// Synchronized dark before/after across Settings, Advanced (Experimental),
   /// and Developer (with Developer Mode on).
   func testSettingsHierarchy() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab",
-                    launchArguments: ["-voice-call-uploads", "<true/>", "-tuning-enabled", "NO"])
+    try await start(mode: "markdown", launchArguments: ["-voice-call-uploads", "<true/>", "-tuning-enabled", "NO"])
     try await openDrawer()
     tap(button("Settings"))
     XCTAssertTrue(settingsBar.waitForExistence(timeout: 5))
@@ -65,9 +64,7 @@ final class SettingsCompareTests: SessionLabUITestCase {
   /// Settings › Experimental (Advanced on main) from the top: All Experiments
   /// switched on (p217), then scrolled to its end.
   func testExperimentalSettings() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab",
-                    launchArguments: ["-tuning-enabled", "NO"])
-    // Not `openDrawer()`: an earlier run may have left Inbox Sidebar's rows.
+    try await start(mode: "markdown", launchArguments: ["-tuning-enabled", "NO"])
     tap(button("Open sessions"))
     XCTAssertTrue(button("Settings").waitForExistence(timeout: 5))
     try await Task.sleep(for: .seconds(1))
@@ -121,8 +118,7 @@ final class SettingsCompareTests: SessionLabUITestCase {
   }
 
   func testRemoveHeaderStyleSetting() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab",
-                    launchArguments: ["-voice-call-uploads", "<true/>", "-tuning-enabled", "NO"])
+    try await start(mode: "markdown", launchArguments: ["-voice-call-uploads", "<true/>", "-tuning-enabled", "NO"])
     try await openDrawer()
     tap(button("Settings"))
     XCTAssertTrue(settingsBar.waitForExistence(timeout: 5))
@@ -143,7 +139,7 @@ final class SettingsCompareTests: SessionLabUITestCase {
   }
 
   private func openLab() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab")
+    try await start(mode: "markdown")
     try await openDrawer()
     let settings = button("Settings")
     XCTAssertTrue(settings.waitForExistence(timeout: 5))
@@ -211,12 +207,7 @@ final class SettingsCompareTests: SessionLabUITestCase {
   /// session, and press Return in the composer to insert a new line instead of
   /// sending.
   func testReturnKeySends() async throws {
-    try await start(
-      mode: "markdown",
-      expectsReview: false,
-      sessionTitle: "Session rendering lab",
-      launchArguments: ["-return-key-sends", "<true/>", "-tuning-enabled", "NO"]
-    )
+    try await start(mode: "markdown", launchArguments: ["-return-key-sends", "<true/>", "-tuning-enabled", "NO"])
     try await openDrawer()
     tap(button("Settings"))
     XCTAssertTrue(settingsBar.waitForExistence(timeout: 5))
@@ -295,8 +286,6 @@ final class SettingsCompareTests: SessionLabUITestCase {
   func testVoiceSettingsRedesign() async throws {
     try await start(
       mode: "markdown",
-      expectsReview: false,
-      sessionTitle: "Session rendering lab",
       launchArguments: [
         "-voice-mode-enabled", "<true/>",
         "-voice-engine", "gpt-live",
@@ -365,8 +354,6 @@ final class SettingsCompareTests: SessionLabUITestCase {
   func testOnboardingAndServerAuditFixes() async throws {
     try await start(
       mode: "markdown",
-      expectsReview: false,
-      sessionTitle: "Session rendering lab",
       launchArguments: ["-lab-connection-state", "connected", "-voice-call-uploads", "<true/>", "-tuning-enabled", "NO"]
     )
     try await openDrawer()
@@ -384,53 +371,57 @@ final class SettingsCompareTests: SessionLabUITestCase {
     try await Task.sleep(for: .seconds(2.0))
     capture("audit-server-page-dark")
 
+    // Tap Add Server -> shared Resonance pairing flow (dismissible with Cancel).
     point(CGPoint(x: addServer.frame.minX + 60, y: addServer.frame.midY)).tap()
-    let scanItem = app.buttons["Scan Pairing Code"]
-    XCTAssertTrue(scanItem.waitForExistence(timeout: 5))
-    try await Task.sleep(for: .milliseconds(400))
-    let scanFrame = scanItem.frame
-    // Mark 2: tap Scan Pairing Code -> Scanner fallback ("No Camera Available").
+    let scanBtn = app.buttons["Scan Code"]
+    XCTAssertTrue(scanBtn.waitForExistence(timeout: 5))
+    try await Task.sleep(for: .milliseconds(600))
+    let scanFrame = scanBtn.frame
+    // Mark 2: tap Scan Code -> Scanner fallback ("No Camera Available").
     try await markSyncPoint()
     point(CGPoint(x: scanFrame.midX, y: scanFrame.midY)).tap()
-    let scannerBar = app.navigationBars["Scan Pairing Code"]
-    XCTAssertTrue(scannerBar.waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["No Camera Available"].waitForExistence(timeout: 5))
     try await Task.sleep(for: .seconds(2.0))
     capture("audit-scanner-fallback-dark")
 
-    let cancelBtn = scannerBar.buttons["Cancel"]
-    point(CGPoint(x: cancelBtn.frame.midX, y: cancelBtn.frame.midY)).tap()
-    XCTAssertTrue(addServer.waitForExistence(timeout: 5))
+    let scanCancel = app.buttons["Cancel"].firstMatch
+    XCTAssertTrue(scanCancel.waitForExistence(timeout: 5))
+    point(CGPoint(x: scanCancel.frame.midX, y: scanCancel.frame.midY)).tap()
+    let addManualBtn = app.buttons["Add Server Manually"]
+    XCTAssertTrue(addManualBtn.waitForExistence(timeout: 5))
     try await Task.sleep(for: .milliseconds(600))
+    let manualFrame = addManualBtn.frame
 
-    point(CGPoint(x: addServer.frame.minX + 60, y: addServer.frame.midY)).tap()
-    let enterAddress = app.buttons["Enter Address"]
-    XCTAssertTrue(enterAddress.waitForExistence(timeout: 5))
-    try await Task.sleep(for: .milliseconds(400))
-    let enterFrame = enterAddress.frame
-    // Mark 3: tap Enter Address -> manual form ("My Mac" Name prompt).
+    // Mark 3: tap Add Server Manually -> Resonance Add Server sheet.
     try await markSyncPoint()
-    point(CGPoint(x: enterFrame.midX, y: enterFrame.midY)).tap()
-    let addrField = app.textFields["Server address"]
-    XCTAssertTrue(addrField.waitForExistence(timeout: 5))
-    point(CGPoint(x: addrField.frame.midX, y: addrField.frame.midY)).tap()
-    addrField.typeText("http://127.0.0.1:1")
+    point(CGPoint(x: manualFrame.midX, y: manualFrame.midY)).tap()
+    let linkField = app.textFields["Pairing link"]
+    XCTAssertTrue(linkField.waitForExistence(timeout: 5))
+    point(CGPoint(x: linkField.frame.midX, y: linkField.frame.midY)).tap()
+    linkField.typeText("http://127.0.0.1:1")
     try await Task.sleep(for: .seconds(1.2))
     capture("audit-manual-form-dark")
-
-    // Scroll up above the keyboard so Connect is directly tappable while focused.
-    point(CGPoint(x: app.frame.midX, y: 440))
-      .press(forDuration: 0.05, thenDragTo: point(CGPoint(x: app.frame.midX, y: 220)))
-    try await Task.sleep(for: .milliseconds(800))
 
     let connectBtn = app.buttons["Connect"]
     XCTAssertTrue(connectBtn.waitForExistence(timeout: 5))
     let connectFrame = connectBtn.frame
-    // Mark 4: tap Connect -> keyboard dismisses on after as error card appears.
+    // Mark 4: tap Connect -> failed address opens full server form with error card.
     try await markSyncPoint()
     point(CGPoint(x: connectFrame.midX, y: connectFrame.midY)).tap()
     XCTAssertTrue(text(containing: "Phase:").waitForExistence(timeout: 8))
     try await Task.sleep(for: .seconds(2.0))
     capture("audit-connect-keyboard-dismissed-dark")
+
+    // Dismiss the full form and then dismiss Resonance back to Settings › Servers.
+    let formCancel = app.navigationBars.buttons["Cancel"]
+    if formCancel.waitForExistence(timeout: 3) {
+      point(CGPoint(x: formCancel.frame.midX, y: formCancel.frame.midY)).tap()
+    }
+    let resonanceCancel = app.buttons["Cancel"].firstMatch
+    if resonanceCancel.waitForExistence(timeout: 5) {
+      point(CGPoint(x: resonanceCancel.frame.midX, y: resonanceCancel.frame.midY)).tap()
+    }
+    XCTAssertTrue(addServer.waitForExistence(timeout: 5))
 
     if let invalidURL = URL(string: "opencode://pair?invalid=1") {
       app.open(invalidURL)

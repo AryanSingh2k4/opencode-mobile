@@ -6,9 +6,10 @@ import ai.opencode.core.experiments.ExperimentalFeature
 import ai.opencode.core.haptics.Haptic
 import ai.opencode.core.haptics.HapticsClient
 import ai.opencode.core.sharing.AllExperiments
+import ai.opencode.core.sharing.NewSessionStart
 import ai.opencode.core.sharing.SharedKey
-import ai.opencode.core.sharing.SessionListGrouping
 import ai.opencode.core.sharing.SharedKeys
+import ai.opencode.core.sharing.OpenAtLaunch
 import ai.opencode.core.sharing.TranscriptVerbosity
 import ai.opencode.core.sharing.allExperimentsSkips
 import ai.opencode.core.sharing.restoreFromAll
@@ -86,15 +87,16 @@ class HomeSettingsFeature : Reducer<HomeSettingsFeature.State, HomeSettingsFeatu
         /** Settings › Language: null follows the system. */
         data class AppLanguageChanged(val locale: Locale?) : Action
         data class ReturnKeySendsChanged(val on: Boolean) : Action
+        data class SendVoiceAsAudioChanged(val on: Boolean) : Action
         data class ShowThinkingChanged(val on: Boolean) : Action
         data class TranscriptVerbosityChanged(val verbosity: TranscriptVerbosity) : Action
         data class AgentSelectionChanged(val on: Boolean) : Action
         data class DictationChanged(val on: Boolean) : Action
         /** Agent Selection: the agent new sessions start with ("" is the server's). */
         data class DefaultAgentChanged(val id: String) : Action
-        data class SessionListShowsOpenChanged(val on: Boolean) : Action
-        data class SessionListGroupingChanged(val grouping: SessionListGrouping) : Action
-        data class SessionListServerShownChanged(val serverID: String, val on: Boolean) : Action
+        data class NewSessionStartChanged(val start: NewSessionStart) : Action
+        /** Settings › Sessions › Open at Launch for the server [serverID]. */
+        data class OpenAtLaunchChanged(val serverID: String, val next: OpenAtLaunch) : Action
     }
 
     private val haptics by Dependency(HapticsClient)
@@ -223,17 +225,20 @@ class HomeSettingsFeature : Reducer<HomeSettingsFeature.State, HomeSettingsFeatu
                 return Reduced(state, Effect.run { client.set(action.locale) })
             }
             is Action.ReturnKeySendsChanged -> setShared(SharedKeys.returnKeySends, action.on)
+            is Action.SendVoiceAsAudioChanged -> setShared(SharedKeys.sendVoiceAsAudio, action.on)
             is Action.ShowThinkingChanged -> setShared(SharedKeys.showThinking, action.on)
             is Action.TranscriptVerbosityChanged -> setShared(SharedKeys.transcriptVerbosity, action.verbosity)
             is Action.AgentSelectionChanged -> setShared(SharedKeys.agentSelection, action.on)
             is Action.DictationChanged -> setShared(SharedKeys.dictation, action.on)
             is Action.DefaultAgentChanged -> setShared(SharedKeys.defaultAgentID, action.id)
-            is Action.SessionListShowsOpenChanged -> setShared(SharedKeys.sessionListShowsOpen, action.on)
-            is Action.SessionListGroupingChanged ->
-                if (setShared(SharedKeys.sessionListGrouping, action.grouping)) haptics.play(Haptic.selection)
-            is Action.SessionListServerShownChanged -> {
-                val hidden = shared(SharedKeys.sessionListHiddenServerIDs).value
-                setShared(SharedKeys.sessionListHiddenServerIDs, if (action.on) hidden - action.serverID else hidden + action.serverID)
+            is Action.NewSessionStartChanged ->
+                if (setShared(SharedKeys.newSessionStart, action.start)) haptics.play(Haptic.selection)
+            is Action.OpenAtLaunchChanged -> {
+                val choices = shared(SharedKeys.openAtLaunchChoices)
+                if (OpenAtLaunch.resolve(action.serverID, choices.value) != action.next) {
+                    choices.update { it + (action.serverID to action.next) }
+                    haptics.play(Haptic.selection)
+                }
             }
         }
         return Reduced(state, Effect.none())

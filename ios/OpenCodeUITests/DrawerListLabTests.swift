@@ -248,7 +248,7 @@ final class DrawerListCompareTests: SessionLabUITestCase {
     XCTAssertTrue(pin.waitForExistence(timeout: 4))
     try await Task.sleep(for: .seconds(1))
     try withoutSettling { tap(pin) }
-    XCTAssertTrue(app.staticTexts["Pinned"].waitForExistence(timeout: 4))
+    XCTAssertTrue(app.buttons["drawer-section-pinned"].waitForExistence(timeout: 4))
     try await Task.sleep(for: .seconds(1.5))
 
     // Drag toward the card: the times slide in, then spring back.
@@ -289,7 +289,7 @@ final class DrawerListCompareTests: SessionLabUITestCase {
   }
 
   private func openDrawerUnpinned(_ title: String) async throws -> XCUIElement {
-    try await start(mode: "intro", expectsReview: false, sessionTitle: "Session rendering lab")
+    try await start(mode: "intro")
     _ = try await fixture(path: "/lab/other-session", body: ["action": "unread", "count": 12])
     tap(button("Open sessions"))
     let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'drawer-session-row-' AND label BEGINSWITH %@", title)).firstMatch

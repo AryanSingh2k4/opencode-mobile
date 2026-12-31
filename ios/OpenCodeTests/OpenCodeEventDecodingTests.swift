@@ -35,6 +35,7 @@ struct OpenCodeEventDecodingTests {
       return values
     }
     #expect(content.count == 16)
+    for event in content { #expect(event.projectsRows == (event.transcriptItemID != nil)) }
     #expect(content.contains(.textEnded(messageID: "msg_fixture", ordinal: 0, text: "Hello")))
     #expect(content.contains(.toolSucceeded(messageID: "msg_fixture", toolID: "tool_fixture", output: ["done"], metadata: [:])))
   }
@@ -261,5 +262,11 @@ struct OpenCodeEventDecodingTests {
     }
     #expect(!OpenCodeLiveContentEvent.reasoningEnded(messageID: "m", ordinal: 0).isDurableBoundary)
     #expect(OpenCodeLiveContentEvent.textEnded(messageID: "m", ordinal: 0, text: "hello").isDurableBoundary)
+  }
+
+  @Test func globalFormCreatedEmitsAttentionChangedWithoutGlobalSessionID() throws {
+    let decoder = JSONDecoder()
+    let frame = Data(#"{"type":"form.created","data":{"sessionID":"global","form":{"id":"frm_mcp","sessionID":"global"}}}"#.utf8)
+    #expect(try OpenCodeClient.decodeStreamFrame(frame, decoder: decoder) == .attentionChanged(askedSessionID: nil))
   }
 }

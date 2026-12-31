@@ -98,6 +98,12 @@ class ComposerSessionMentionTests {
         assertEquals("@Drawer Polish", sessionRow.draftToken)
         assertEquals("Session, Drawer Polish, opencode-ios", sessionRow.accessibilityLabel)
 
+        val repeated = AutocompleteFuzzy.displayRows(
+            mode = AutocompleteTrigger.Mode.Mention, query = "", skills = emptyList(), agents = emptyList(), files = emptyList(),
+            commands = emptyList(), sessions = listOf(drawerPolish, drawerPolish),
+        )
+        assertEquals(listOf("session:${drawerPolish.id}"), repeated.map { it.id })
+
         // Nothing fixed matches: sessions alone. A spaced query: sessions alone.
         val noFixed = AutocompleteFuzzy.displayRows(
             mode = AutocompleteTrigger.Mode.Mention, query = "drawer", skills = sampleSkills, agents = emptyList(), files = emptyList(),
@@ -150,7 +156,7 @@ class ComposerSessionMentionTests {
             this[UuidClient] = UuidClient.incrementing()
             this[Clock] = clock
             this[OpenCodeClient] = OpenCodeClient.testValue.copy(
-                findFiles = { _, _, query, _ -> if (query.isEmpty()) sampleFiles else emptyList() },
+                findMentionPaths = { _, _, query, _ -> if (query.isEmpty()) sampleFiles else emptyList() },
                 mentionSessions = { _, search, limit ->
                     assertEquals(50, limit)
                     searches += search

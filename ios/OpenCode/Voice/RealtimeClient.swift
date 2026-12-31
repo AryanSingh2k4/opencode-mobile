@@ -28,7 +28,12 @@ nonisolated enum RealtimePreflightError: Error, Equatable, LocalizedError {
   }
 
   static func transport(_ error: any Error) -> Self {
-    error is URLError ? .noConnection : .service(error.localizedDescription)
+    if error is URLError { return .noConnection }
+    AppLog.voice.error("Voice preflight transport failed: \(VoiceCallUserMessage.diagnosticSummary(for: error))")
+    if let localized = error as? any LocalizedError, let description = localized.errorDescription {
+      return .service(VoiceCallUserMessage.sanitizeDisplayMessage(description, fallback: "Couldn’t verify API key"))
+    }
+    return .service("Couldn’t verify API key")
   }
 
   private struct OpenAIErrorEnvelope: Decodable {
@@ -140,6 +145,20 @@ nonisolated extension RealtimeClient: DependencyKey {
   /// WebRTC isn't OpenAI's `/v1/realtime/calls`.
   static let liveValue = Self(connect: { apiKey, config in
     if config.engine == .grok { return try await RealtimeSocket(apiKey: apiKey, config: config).open() }
+    if case let .realtime(allowed)? = config.brokered?.call {
+      switch allowed {
+      case .websocket:
+        return try await RealtimeSocket(apiKey: apiKey, config: config).open()
+      case .webrtc:
+        do {
+          return try await RealtimeRTC.connect(apiKey: apiKey, config: config)
+        } catch let rejected as LiveRTCRejected {
+          throw RealtimeClientError.closed(rejected.message)
+        }
+      case .either:
+        break
+      }
+    }
     @Dependency(\.liveTransportChoice) var transportChoice
     return try await transportChoice.connect(
       webRTC: { try await RealtimeRTC.connect(apiKey: apiKey, config: config) },
@@ -283,7 +302,7 @@ private actor RealtimeSocket {
           )
         )
       } catch {
-        throw RealtimeClientError.closed(error.localizedDescription)
+        throw RealtimeClientError.closed(VoiceCallUserMessage.message(for: error))
       }
       guard case let .websocket(urlString, token, _) = transport,
             let resolvedURL = URL(string: urlString)
@@ -307,7 +326,8 @@ private actor RealtimeSocket {
       bearerToken = apiKey
     }
 
-    let (session, task) = URLSession.openVoiceWebSocket(url: targetURL, apiKey: bearerToken)
+    // A keyless endpoint the server brokers comes with an empty token.
+    let (session, task) = URLSession.openVoiceWebSocket(url: targetURL, apiKey: bearerToken.isEmpty ? nil : bearerToken)
     self.session = session
     self.task = task
 

@@ -67,6 +67,22 @@ class OpenCodeEventDecodingTests {
         assertTrue(OpenCodeLiveContentEvent.ToolSucceeded("msg_fixture", "tool_fixture", listOf("done"), emptyMap()) in content)
     }
 
+    @Test
+    fun aGlobalFormRefreshesRequestsWithoutNamingASession() {
+        fun created(owner: String) = decodeStreamFrame("""{"type":"form.created","data":{"form":{"id":"frm_1","sessionID":"$owner","title":"Sign in","fields":[]}}}""")
+        assertEquals(OpenCodeServerEvent.AttentionChanged(null), created("global"))
+        assertEquals(OpenCodeServerEvent.AttentionChanged("ses_root"), created("ses_root"))
+        assertNull(decodeStreamFrame("""{"type":"form.created","data":{}}"""))
+    }
+
+    @Test
+    fun outOfRangeViewedWatermarksAreDropped() {
+        fun viewed(idle: String) = decodeStreamFrame("""{"type":"session.viewed","data":{"sessionID":"ses_root","idle":$idle}}""")
+        for (idle in listOf("-0.5", "-5", "1e20", "-1e20", "1e400", "281474976710655", "null")) assertNull(idle, viewed(idle))
+        assertEquals(OpenCodeServerEvent.SessionViewChanged("ses_root", 0), viewed("0"))
+        assertEquals(OpenCodeServerEvent.SessionViewChanged("ses_root", 281474976710654), viewed("281474976710654"))
+    }
+
     /**
      * V2's `session.created`, `session.forked` and `session.viewed` frames
      * (packages/schema/src/session-event.ts), as `GET /api/event` sends them.
@@ -241,6 +257,59 @@ class OpenCodeEventDecodingTests {
         val bounded = OpenCodeToolBounds.metadata(mapOf("mcpApp" to app, "rows" to rows))
         assertEquals(app, bounded["mcpApp"])
         assertEquals(100, (bounded["rows"] as OpenCodeJSONValue.Array).values.size)
+    }
+
+    @Test
+    fun toolOutputAndMetadataAreBoundedByTotalSize() {
+        val output = OpenCodeToolBounds.output(List(5) { "日本語".repeat(1_500) })
+        assertTrue(output.sumOf { it.toByteArray().size } < 21_000)
+        assertTrue(output.last().endsWith("… output truncated"))
+        assertEquals(33, OpenCodeToolBounds.output(List(40) { "line" }).size)
+
+        val huge = OpenCodeJSONValue.Str("a".repeat(19_000))
+        fun nested(depth: Int): OpenCodeJSONValue =
+            if (depth == 0) OpenCodeJSONValue.Str("leaf") else OpenCodeJSONValue.Object(mapOf("l$depth" to nested(depth - 1)))
+        val metadata = OpenCodeToolBounds.metadata(
+            mapOf(
+                "answers" to OpenCodeJSONValue.Array(List(4) { OpenCodeJSONValue.Str("r".repeat(15_000)) }),
+                "a_blob" to huge,
+                "b_blob" to huge,
+                "sessionID" to OpenCodeJSONValue.Str("ses_keep"),
+                "title" to OpenCodeJSONValue.Str("kept title"),
+                "exit" to OpenCodeJSONValue.Number(0.0),
+                "deep" to nested(5),
+            ),
+        )
+        assertEquals(OpenCodeJSONValue.Str("ses_keep"), metadata["sessionID"])
+        assertEquals(OpenCodeJSONValue.Str("kept title"), metadata["title"])
+        assertEquals(OpenCodeJSONValue.Number(0.0), metadata["exit"])
+        assertEquals(3, (metadata["answers"] as OpenCodeJSONValue.Array).values.size)
+        assertNull(metadata["a_blob"])
+        assertTrue(metadata.values.sumOf { it.compactText.toByteArray().size } < 34_000)
+
+        fun obj(key: String, value: OpenCodeJSONValue) = OpenCodeJSONValue.Object(mapOf(key to value))
+        val cut = obj("l5", obj("l4", obj("l3", obj("l2", OpenCodeJSONValue.Str("… output truncated")))))
+        assertEquals(cut, OpenCodeToolBounds.metadata(mapOf("deep" to nested(5)))["deep"])
+    }
+
+    @Test
+    fun largePatchesKeepEveryChangedFile() {
+        val paths = listOf("Sheet.kt", "Feature.kt", "Settings.kt", "Tests.kt")
+        val patch = JsonPrimitive("+val enabled = true // 有効\n".repeat(1_200))
+        val files = paths.joinToString(",") { """{"file":"$it","patch":$patch,"status":"added"}""" }
+        val metadata = """{"files":[$files]}"""
+        val state = """{"status":"completed","input":{},"content":[],"metadata":$metadata}"""
+        val page = decodeTranscriptPage(
+            """{"data":[{"id":"m","type":"assistant","content":[{"type":"tool","id":"t","name":"execute","state":$state}]}]}""".toByteArray(),
+            null,
+        )
+        val call = (page.items.first() as OpenCodeTranscriptItem.Tool).call
+        assertEquals(paths, call.fileChanges.map { it.path })
+        for (change in call.fileChanges) {
+            assertTrue(change.patch.orEmpty().startsWith("+val enabled"))
+            assertTrue(change.patch.orEmpty().endsWith("… output truncated"))
+        }
+        assertTrue(call.fileChanges.sumOf { it.patch.orEmpty().toByteArray().size } <= 32_768)
     }
 
     @Test

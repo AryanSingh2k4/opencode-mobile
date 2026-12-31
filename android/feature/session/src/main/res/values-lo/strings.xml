@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">ສະແດງຜົນລັບຂອງ shell</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">ສະແດງເປົ້າໝາຍ</string>
+    <string name="session_goal_capsule">ເປົ້າໝາຍ</string>
     <string name="session_goal_following">ກຳລັງເຮັດຕາມເປົ້າໝາຍ</string>
     <string name="session_goal_paused">ຢຸດເປົ້າໝາຍຊົ່ວຄາວແລ້ວ</string>
     <string name="session_goal_reached">ບັນລຸເປົ້າໝາຍແລ້ວ</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">ຍັງບໍ່ອ່ານ</string>
     <string name="session_mute">ປິດສຽງ</string>
     <string name="session_muted">ປິດສຽງໄວ້</string>
+    <string name="session_open_at_launch">ເປີດຕອນເປີດແອັບ</string>
     <string name="session_compact">ກະທັດຮັດ</string>
     <string name="session_fork">ແຍກເຊດຊັນ</string>
     <string name="session_toggle_on_description">ເປີດ</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">ເປີດຮູບຖ່າຍເຕັມຈໍ</string>
     <string name="session_attachment_image_description">ຮູບພາບແນບ %1$d</string>
     <string name="session_attachment_video_description">ວິດີໂອແນບ %1$d</string>
+    <string name="session_attachment_video_file_description">ວິດີໂອແນບ %1$s</string>
+    <string name="session_attachment_open_video_label">ຫຼິ້ນວິດີໂອເຕັມຈໍ</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">ຄຳຕອບຂອງເຈົ້າເອງ</string>
     <string name="session_answer_own_type_label">ພິມ ຫຼື ເວົ້າຄຳຕອບຂອງເຈົ້າ</string>
@@ -136,6 +140,7 @@
     <string name="session_message_placeholder">ຂໍ້ຄວາມ</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">ກັບໄປທີ່ເຊດຊັນຫຼັກ</string>
+    <string name="session_subagent_main_session">ເຊດຊັນຫຼັກ</string>
     <string name="session_header_open_from_catch_up_label">ເປີດເຊດຊັນແລະອອກຈາກການຕິດຕາມອັບເດດ</string>
     <string name="session_header_show_details_label">ສະແດງລາຍລະອຽດເຊດຊັນ</string>
     <string name="session_header_idle_description">ວ່າງ</string>
@@ -164,9 +169,8 @@
     <string name="session_shell_load_earlier">ໂຫຼດກ່ອນໜ້າ</string>
     <string name="session_shell_output_unavailable_title">ບໍ່ມີຜົນລັບ</string>
     <string name="session_shell_output_unavailable_message">ເຊີບເວີບໍ່ມີຜົນລັບຂອງ shell ນີ້ແລ້ວ.</string>
-    <string name="session_shell_no_output_yet_title">ຍັງບໍ່ມີຜົນລັບ</string>
     <string name="session_shell_no_output_title">ບໍ່ມີຜົນລັບ</string>
-    <string name="session_shell_no_output_yet_message">ຜົນລັບຈະປາກົດຢູ່ນີ້ເມື່ອຄຳສັ່ງສົ່ງອອກມາ.</string>
+    <string name="session_shell_waiting_for_output">ກຳລັງລໍຖ້າຜົນລັບ…</string>
     <string name="session_shell_status_stopping">ກຳລັງຢຸດ…</string>
     <string name="session_shell_status_unavailable">ບໍ່ພ້ອມໃຊ້ງານ</string>
     <string name="session_shell_status_interrupted">ຂັດຂວາງ</string>
@@ -213,6 +217,9 @@
     <plurals name="session_background_work_script_count">
         <item quantity="other">%1$d ສະຄຣິບ</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="other">%1$d ວຽກເບື້ອງຫຼັງ</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">%1$d ວິ.</string>
     <string name="session_background_work_elapsed_minutes">%1$d ນທ. %2$s ວິ.</string>
@@ -231,6 +238,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">ກຳລັງເຊື່ອມຕໍ່ກັບ %1$s ໃໝ່…</string>
+    <string name="session_call_reconnecting">ກຳລັງເຊື່ອມຕໍ່ໃໝ່…</string>
     <string name="session_server_connect_failed">ເຊື່ອມຕໍ່ກັບ %1$s ບໍ່ໄດ້</string>
     <string name="session_server_sign_in_failed">ເຂົ້າລະບົບ %1$s ບໍ່ໄດ້</string>
     <string name="session_server_pair_again">ຈັບຄູ່ໃໝ່</string>
@@ -260,6 +268,7 @@
     <string name="session_undo_message_failed">ຍົກເລີກຂໍ້ຄວາມບໍ່ໄດ້: %1$s</string>
     <string name="session_revert_failed">ກັບຄືນບໍ່ໄດ້</string>
     <string name="session_revert_failed_details">ກັບຄືນບໍ່ໄດ້: %1$s</string>
+    <string name="session_request_reply_refused">ເຊີບເວີປະຕິເສດຄຳຕອບນີ້</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">ປ່ຽນຊື່ເຊດຊັນບໍ່ໄດ້</string>
@@ -295,6 +304,9 @@
     <string name="session_starter_project_purpose">ໂຄງການນີ້ເຮັດຫຍັງ?</string>
     <string name="session_starter_code_tour">ຊ່ວຍອະທິບາຍພາບລວມຂອງໂຄດໃຫ້ຟັງແບບສັ້ນໆ</string>
     <string name="session_starter_recent_changes">ມີຫຍັງປ່ຽນແປງຢູ່ນີ້ແດ່ໃນຊ່ວງຜ່ານມາ?</string>
+    <string name="session_starter_get_set_up">ຊ່ວຍຂ້ອຍຕັ້ງຄ່າໃຊ້ງານ OpenCode ແດ່</string>
+    <string name="session_starter_what_can_you_do">ເຈົ້າຊ່ວຍຫຍັງຂ້ອຍໄດ້ແດ່?</string>
+    <string name="session_starter_organize_plan">ຊ່ວຍຂ້ອຍຈັດລະບຽບລາຍການ ຫຼື ແຜນການແດ່</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">ອັບເດດຜົນລັບບໍ່ໄດ້</string>

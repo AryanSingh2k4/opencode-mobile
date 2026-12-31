@@ -31,6 +31,7 @@ extension SessionFeatureTests {
         guard serverHasIt.value else { throw OpenCodeClientError(message: "Missing", statusCode: 404) }
         return [.userText(id: messageID, text: "hello")]
       }
+      $0.openCodeClient.holdBackgroundWorkReads(includePendingWork: false)
       $0.openCodeClient.pendingInputs = { _, _ in [] }
       $0.openCodeClient.getSession = { _, _ in try? await Task.sleep(for: .seconds(3600)); return testSession() }
       $0.openCodeClient.transcript = { _, _, _ in try? await Task.sleep(for: .seconds(3600)); return [] }
@@ -40,7 +41,7 @@ extension SessionFeatureTests {
       }
       $0.openCodeClient.modelCatalog = { _, _ in .init(models: [], defaultModel: nil) }
       // The reply's wait isn't part of these tests.
-      $0.openCodeClient.waitForIdle = { _, _ in try? await Task.sleep(for: .seconds(3600)) }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.neverIdle
     }
   }
 

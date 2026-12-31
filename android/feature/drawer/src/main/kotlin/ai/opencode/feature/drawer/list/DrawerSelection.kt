@@ -186,13 +186,13 @@ internal fun DrawerSelectionBar(
 /**
  * The chosen sessions' actions: Mark as Read (Mark as Unread when none is unread), Archive and
  * Delete as icons; Mute or Unmute, Pin or Unpin (the regular list; the Inbox Sidebar has no pins),
- * Hide or Unhide and, for one session where the device has several windows, Open in New Window behind ⋮.
+ * Unhide when every chosen session is hidden (as iOS, nothing offers Hide) and, for one session
+ * where the device has several windows, Open in New Window behind ⋮.
  * Each action ends the selection.
  */
 internal fun selectionActions(
     store: StoreOf<HomeFeature.State, HomeFeature.Action>,
     selection: DrawerSelection,
-    pins: Boolean,
 ): Pair<List<DrawerRowMenuItem>, List<DrawerRowMenuItem>> {
     val state = store.state
     val ids = selection.ids.toList()
@@ -248,24 +248,30 @@ internal fun selectionActions(
             selection.clear()
         },
     )
-    if (pins) {
-        overflow.add(
-            DrawerRowMenuItem(if (allPinned) localized(R.string.drawer_unpin) else localized(R.string.drawer_pin), if (allPinned) SFSymbol.PinSlash else SFSymbol.Pin) {
-                for (session in sessions) {
-                    if (state.isPinned(session.id) == allPinned) store.send(HomeFeature.Action.TogglePin(session.id))
-                }
-                selection.clear()
-            },
-        )
-    }
     overflow.add(
-        DrawerRowMenuItem(if (allHidden) localized(R.string.drawer_unhide) else localized(R.string.drawer_hide), if (allHidden) SFSymbol.Eye else SFSymbol.EyeSlash) {
+        DrawerRowMenuItem(if (allPinned) localized(R.string.drawer_unpin) else localized(R.string.drawer_pin), if (allPinned) SFSymbol.PinSlash else SFSymbol.Pin) {
             for (session in sessions) {
-                if (state.isHidden(session.id) == allHidden) store.send(HomeFeature.Action.ToggleHidden(session.id))
+                if (state.isPinned(session.id) == allPinned) store.send(HomeFeature.Action.TogglePin(session.id))
             }
             selection.clear()
         },
     )
+    if (ids.size == 1) {
+        overflow.add(
+            DrawerRowMenuItem(localized(CoreR.string.common_rename), SFSymbol.Pencil) {
+                store.send(HomeFeature.Action.RenameSessionTapped(ids[0]))
+                selection.clear()
+            },
+        )
+    }
+    if (allHidden) {
+        overflow.add(
+            DrawerRowMenuItem(localized(R.string.drawer_unhide), SFSymbol.Eye) {
+                for (session in sessions) store.send(HomeFeature.Action.ToggleHidden(session.id))
+                selection.clear()
+            },
+        )
+    }
     val windows = dependency(WindowsClient)
     if (ids.size == 1 && windows.isAvailable()) {
         overflow.add(

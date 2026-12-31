@@ -1,3 +1,4 @@
+#if !APP_STORE
 import ComposableArchitecture
 import SwiftUI
 
@@ -11,16 +12,21 @@ struct OnboardingPlaygroundView: View {
   @State private var aperture = CGRect(x: 0, y: 0, width: 240, height: 240)
   /// Under the first session's header, where Quiet Relay's band lands.
   @State private var headerLine: CGFloat = 0
-  /// The page the heartbeat wipe is carrying away.
-  @State private var wipedPage: Phase = .connected
+  /// The page the heartbeat wipe is carrying away, cleared once the wipe completes.
+  @State private var wipedPage: Phase?
+  /// Heartbeat wipe progress (`0` on earlier pages, `1` once `.session` is revealed).
+  @State private var wipe: CGFloat = 0
+  @State private var wipeGeneration = 0
 
   typealias Phase = OnboardingPlaygroundFeature.Phase
+
+  private var wipes: Bool { store.variant.wipes && !reduceMotion }
 
   var body: some View {
     ZStack {
       Color(.systemBackground).ignoresSafeArea()
       SignalFieldView(scene: scene)
-      OnboardingPages(store: store, wipedPage: wipedPage)
+      OnboardingPages(store: store, wipedPage: wipedPage, wipe: wipe)
         .safeAreaInset(edge: .bottom, spacing: 0) {
           if store.controlsHidden {
             // Tucked away: one small button brings the controls back.
@@ -42,10 +48,18 @@ struct OnboardingPlaygroundView: View {
         .onPreferenceChange(OnboardingHeaderKey.self) { if let line = $0 { headerLine = line } }
     }
     .onChange(of: store.phase) { old, new in
-      if new == .session, old != .session { wipedPage = old }
+      syncWipe(from: old, to: new, wipes: wipes)
+    }
+    .onChange(of: wipes) { _, newWipes in
+      syncWipe(to: store.phase, wipes: newWipes)
     }
     .task { store.send(.task) }
-    .onAppear { OnboardingTunables.register() }
+    .onAppear {
+      OnboardingTunables.register()
+      wipe = store.phase == .session && wipes ? 1 : 0
+      wipedPage = nil
+    }
+    .accessibilityAction(.escape) { store.send(.closeTapped) }
     .tuningContext(.onboardingPlayground)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("onboarding-playground")
@@ -60,6 +74,37 @@ struct OnboardingPlaygroundView: View {
       aperture: aperture,
       traceY: store.phase == .session && store.variant == .quietRelay ? headerLine : aperture.midY
     )
+  }
+
+  private func syncWipe(from oldPhase: Phase? = nil, to phase: Phase, wipes: Bool) {
+    let target: CGFloat = phase == .session && wipes ? 1 : 0
+    guard target != wipe else {
+      if phase != .session || !wipes { wipedPage = nil }
+      return
+    }
+    if target == 1, let oldPhase, oldPhase != .session {
+      wipedPage = oldPhase
+    } else if target == 0 {
+      wipedPage = nil
+    }
+    wipeGeneration &+= 1
+    let generation = wipeGeneration
+    if !wipes {
+      wipe = target
+      return
+    }
+    withAnimation(OnboardingTunables.landing(store.variant).animation) {
+      wipe = target
+    } completion: {
+      if wipeGeneration == generation, target == 1 {
+        wipedPage = nil
+      }
+    }
+  }
+
+  /// The active page, or the page the heartbeat wipe is carrying off until the front passes.
+  static func showsPage(_ page: Phase, phase: Phase, wipes: Bool, wipedPage: Phase?) -> Bool {
+    phase == page || (phase == .session && wipes && wipedPage == page)
   }
 }
 
@@ -121,7 +166,8 @@ private extension View {
 /// arrives and a reversal mid-flight retargets from where it is.
 private struct OnboardingPages: View {
   let store: StoreOf<OnboardingPlaygroundFeature>
-  let wipedPage: OnboardingPlaygroundFeature.Phase
+  let wipedPage: OnboardingPlaygroundFeature.Phase?
+  let wipe: CGFloat
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   typealias Phase = OnboardingPlaygroundFeature.Phase
@@ -129,7 +175,6 @@ private struct OnboardingPages: View {
   var body: some View {
     let phase = store.phase
     let wipes = store.variant.wipes && !reduceMotion
-    let wipe: CGFloat = phase == .session && wipes ? 1 : 0
     ZStack {
       ApertureLayer(store: store)
       Group {
@@ -141,19 +186,20 @@ private struct OnboardingPages: View {
         failed(isShown(.failed, wipes))
       }
       .wipeMask(wipe, revealing: false, active: wipes)
+      .allowsHitTesting(phase != .session)
+      .accessibilityHidden(phase == .session)
       FirstSessionPage(store: store, isActive: phase == .session, wipes: wipes)
         .wipeMask(wipe, revealing: true, active: wipes)
     }
-    .animation(OnboardingTunables.landing(store.variant).animation, value: wipe)
   }
 
   /// The active page, or the page the heartbeat wipe is carrying off until the front passes.
   private func isShown(_ page: Phase, _ wipes: Bool) -> Bool {
-    store.phase == page || (store.phase == .session && wipes && wipedPage == page)
+    OnboardingPlaygroundView.showsPage(page, phase: store.phase, wipes: wipes, wipedPage: wipedPage)
   }
 
   private func welcome(_ on: Bool) -> some View {
-    OnboardingPageLayout(isActive: on, id: "welcome") {
+    OnboardingPageLayout(isActive: on, id: "welcome", onClose: closeWhenControlsHidden) {
       Text("opencode")
         .font(.custom("BerkeleyMonoVariable-Regular", size: 44, relativeTo: .largeTitle).weight(.bold))
         .accessibilityLabel("OpenCode")
@@ -285,16 +331,20 @@ private struct OnboardingPages: View {
     }
   }
 
+  private var closeWhenControlsHidden: (() -> Void)? {
+    store.controlsHidden ? { store.send(.closeTapped) } : nil
+  }
+
   private func failed(_ on: Bool) -> some View {
     let wrongCode = store.failedWith == .wrongCode
-    return OnboardingPageLayout(isActive: on, id: "failed", title: "Pairing", onBack: { store.send(.backTapped) }) {
+    return OnboardingPageLayout(isActive: on, id: "failed", title: "Pairing", onBack: { store.send(.backTapped) }, onClose: closeWhenControlsHidden) {
       VStack(spacing: 10) {
         Text(wrongCode ? "Couldn’t read that\npairing code" : "Couldn’t connect\nto your server")
           .font(.largeTitle.bold())
           .contentTransition(.opacity)
           .entrance(on, 0)
         Text(wrongCode
-             ? "Run opencode pair --remote again, then scan the new code."
+             ? "Open Settings › Pairing in OpenCode Desktop or run opencode pair --remote, then scan the new code."
              : "Check that OpenCode is running on your computer, then try again.")
           .foregroundStyle(.secondary)
           .contentTransition(.opacity)
@@ -322,6 +372,7 @@ private struct OnboardingPageLayout<Top: View, Centre: View, Below: View, Footer
   let id: String
   var title: String?
   var onBack: (() -> Void)?
+  var onClose: (() -> Void)?
   @ViewBuilder var top: Top
   @ViewBuilder var centre: Centre
   @ViewBuilder var below: Below
@@ -339,6 +390,14 @@ private struct OnboardingPageLayout<Top: View, Centre: View, Below: View, Footer
             .accessibilityIdentifier("onboarding-back-\(id)")
         }
         Spacer()
+        if let onClose {
+          Button("Close", systemImage: "xmark", action: onClose)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
+            .accessibilityIdentifier("onboarding-close-\(id)")
+        }
       }
       .overlay {
         if let title {
@@ -600,3 +659,4 @@ private extension View {
     }
   }
 }
+#endif

@@ -67,13 +67,15 @@ nonisolated extension DiagnosticsClient: DependencyKey {
     isMotionWatchActive: { MotionWatch.shared.isActive },
     setMotionWatchEnabled: { MotionWatch.shared.setEnabled($0) },
     developerModeChanged: { on in
+#if !APP_STORE
       TuningOverlay.shared.accessChanged()
+#endif
       MotionWatch.shared.accessChanged()
       if on {
         @Dependency(\.voiceCallLog) var voiceCallLog
-        let saved = voiceCallLog.list()
+        let client = voiceCallLog
         Task.detached(priority: .utility) {
-          for log in saved { await DeveloperMode.upload(log) }
+          await Self.backfillCallLogs(from: client)
         }
       }
     },
@@ -86,6 +88,15 @@ nonisolated extension DiagnosticsClient: DependencyKey {
       DiagnosticsRecorder.shared.lastHeaderResolution
     }
   )
+
+  static func backfillCallLogs(
+    from client: VoiceCallLogClient,
+    upload: @Sendable (VoiceCallLog) async -> Void = { _ = await DeveloperMode.upload($0) }
+  ) async {
+    for log in await client.savedLogs() {
+      await upload(log)
+    }
+  }
 
   static let testValue = Self(
     voice: { _, _, _, _ in },

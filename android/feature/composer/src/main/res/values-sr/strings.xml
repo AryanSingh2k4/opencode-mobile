@@ -41,7 +41,6 @@
     <string name="composer_pasted_text_wrap_description">Преломи редове</string>
 
     <!-- Permission request -->
-    <string name="composer_request_scope_title">Неће поново тражити дозволу за</string>
     <string name="composer_request_always_allow">Дозволи увек</string>
 
     <!-- Queued messages -->
@@ -82,7 +81,6 @@
     <string name="composer_request_summary_hide_action">Сакриј детаље</string>
     <string name="composer_request_summary_show_command_action">Прикажи целу команду</string>
     <string name="composer_request_summary_show_details_action">Прикажи све детаље</string>
-    <string name="composer_request_show_scope_action">Прикажи за шта више неће тражити дозволу</string>
     <string name="composer_request_allow_once">Дозволи једном</string>
     <string name="composer_request_sending_description">Слање</string>
 
@@ -172,6 +170,7 @@
     <string name="composer_autocomplete_skill_description">Вештина, %1$s</string>
     <string name="composer_autocomplete_subagent_description">Субагент, %1$s</string>
     <string name="composer_autocomplete_file_description">Датотека, %1$s, %2$s</string>
+    <string name="composer_autocomplete_folder_description">Фасцикла, %1$s</string>
     <string name="composer_autocomplete_session_description">Сесија, %1$s, %2$s</string>
     <string name="composer_autocomplete_command_description">Команда, %1$s</string>
     <string name="composer_autocomplete_command_with_label_description">Команда, %1$s, %2$s</string>
@@ -187,7 +186,7 @@
     <string name="composer_dictation_microphone_denied">Приступ микрофону је искључен за OpenCode. Омогућите га у подешавањима.</string>
     <string name="composer_dictation_locale_unsupported">Диктирање још није доступно за ваш језик.</string>
     <string name="composer_dictation_audio_unavailable">Није могуће покренути аудио сесију за диктирање.</string>
-    <string name="composer_dictation_recognizer_failed">Није могуће претворити диктат у текст (грешка %1$d)</string>
+    <string name="composer_dictation_recognizer_failed">Није могуће претворити диктат у текст</string>
 
     <!-- File attachments -->
     <string name="composer_file_uploading_description">Отпремање, %1$s</string>

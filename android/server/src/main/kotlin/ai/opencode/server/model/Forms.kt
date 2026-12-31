@@ -36,6 +36,15 @@ sealed interface OpenCodeFormValue {
             var cleaned = text.trim()
             cleaned = cleaned.replace(symbols.groupingSeparator.toString(), "")
             if (symbols.decimalSeparator != '.') cleaned = cleaned.replace(symbols.decimalSeparator, '.')
+            if (symbols.minusSign != '-') cleaned = cleaned.replace(symbols.minusSign, '-')
+            if (cleaned.any { it.isDigit() && it !in '0'..'9' }) {
+                cleaned = buildString(cleaned.length) {
+                    for (ch in cleaned) {
+                        val digit = Character.digit(ch, 10)
+                        append(if (digit in 0..9) ('0' + digit) else ch)
+                    }
+                }
+            }
             if (cleaned.isEmpty()) return null
             if (cleaned.endsWith(".")) cleaned = cleaned.dropLast(1)
             if (cleaned.isEmpty() || cleaned.last() in "dDfF") return null
@@ -174,6 +183,8 @@ data class OpenCodeFormRequest(
     val isQuestion: Boolean get() = metadata?.get("kind")?.string == "question"
     val isGlobal: Boolean get() = sessionID == "global"
     val mcpServer: String? get() = metadata?.get("server")?.string?.trimmedWhitespace()?.nonEmpty
+    /** What an MCP server says it is asking for. */
+    val message: String? get() = metadata?.get("message")?.string?.trimmedWhitespace()?.nonEmpty
 
     val defaultAnswers: Map<String, OpenCodeFormValue>
         get() = fields.mapNotNull { field ->

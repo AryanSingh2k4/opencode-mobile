@@ -1,6 +1,13 @@
 import ComposableArchitecture
 import SwiftUI
 import UIKit
+
+struct DrawerArchivedTrigger: Equatable {
+  var visible: Bool
+  var connected: Bool
+  var serverID: String
+}
+
 extension HomeView {
 
   /// The drawer, the root of a navigation stack, so the Archived page
@@ -26,10 +33,18 @@ extension HomeView {
     // anchors the blur and fade to the controls at the drawer's bottom instead.
     let customBottom = DrawerTunables.bottomMode.value == .custom || DrawerKeyboardMonitor.shared.isKeyboardOnScreen
     return Group {
-      if ExperimentalFeature.inboxSidebar.isActive(inboxSidebarSwitch) {
-        inboxSidebarList
-      } else {
-        sessionList(width: width, insets: insets, footerBottom: footerBottom, customBottom: customBottom)
+      sessionList(width: width, insets: insets, footerBottom: footerBottom, customBottom: customBottom)
+    }
+    .onChange(
+      of: DrawerArchivedTrigger(
+        visible: isDrawerVisible,
+        connected: store.hasConnected,
+        serverID: store.server.persistenceID
+      ),
+      initial: true
+    ) { _, trigger in
+      if trigger.visible, trigger.connected {
+        store.send(.inboxSidebar(.archived(.listRequested)))
       }
     }
     .modifier(DrawerListPerfProbe.Marker())
@@ -70,8 +85,6 @@ extension HomeView {
     // Reduce Transparency and Increase Contrast get the opaque, crisp edge.
     .scrollEdgeEffectStyle(hardBottomEdge ? .hard : .soft, for: .bottom)
     .scrollEdgeEffectHidden(customBottom, for: .bottom)
-    // Another server's Home arriving in place cross-fades the header and list.
-    .animation(Motion.swap.animation(reduceMotion: reducedMotion), value: store.server.persistenceID)
     .frame(width: width)
     .frame(maxHeight: .infinity)
     // Follows the active theme (or system appearance: white in light mode, black in dark).
@@ -107,12 +120,14 @@ extension HomeView {
       footerReach: drawerControlsReach,
       style: DrawerListStyle(),
       catchUpFocusRequests: catchUpFocusRequests,
-      serverSwap: serverSwapTarget
+      serverSwap: serverSwapTarget,
+      serverCount: max(savedServers.count, 1)
     )
     let actions = DrawerListActions(
       select: { selectSession($0) },
       menu: { rowMenu($0, isPinned: $1) },
       openCatchUp: {
+        opening.cancel()
         DrawerKeyboardHold.cardWillChange()
         closeSessionDrawer()
         store.send(.catchUpTapped)
@@ -168,22 +183,6 @@ extension HomeView {
     }
   }
 
-  /// Inbox Sidebar (experimental): the sessions as an inbox.
-  private var inboxSidebarList: some View {
-    InboxSidebarList(
-      store: store,
-      selectedSessionID: drawerSelectedSessionID,
-      isVisible: isDrawerVisible,
-      headerScroll: headerScroll,
-      select: { selectSession($0) },
-      openCatchUp: {
-        DrawerKeyboardHold.cardWillChange()
-        closeSessionDrawer()
-        store.send(.catchUpTapped)
-      }
-    )
-  }
-
   /// The part of New Session and Settings that rises above their bar
   /// (`controlsReach`) is laid out past the bar's top, where a touch goes to
   /// the list: a tap on Settings' upper half opened the row beneath it.
@@ -215,12 +214,14 @@ extension HomeView {
     .padding(.bottom, drawerControlsHeight - drawerControlsReach + insets.bottom + footerBottom)
     .ignoresSafeArea()
     .modifier(DrawerSearchFocusHitTesting(state: search))
-    .modifier(InboxSelectionHitGate(store: store, isOn: ExperimentalFeature.inboxSidebar.isActive(inboxSidebarSwitch)))
     .accessibilityHidden(true)
   }
 
-  private func startNewSessionFromDrawer() {
+  func startNewSessionFromDrawer() {
+    guard store.connectionStatus != .disconnected else { return }
+    opening.cancel()
     DrawerKeyboardHold.cardWillChange()
+    endSearch()
     closeSessionDrawer()
     store.send(.newSessionTapped)
   }
@@ -283,10 +284,6 @@ extension HomeView {
           DrawerFooterTrailing(store: store, openSettings: openSettings)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { drawerControlsHeight = $0 }
-        // Inbox Sidebar: selecting swaps them for the selection's actions.
-        .modifier(InboxSelectionSwap(store: store, isOn: ExperimentalFeature.inboxSidebar.isActive(inboxSidebarSwitch)) {
-          InboxSelectionActionBar(store: store)
-        })
       }
       // The pill and the cog stand on the row highlights' outer edges.
       .padding(.horizontal, DrawerMetrics.rowEdge)
@@ -345,15 +342,184 @@ extension HomeView {
     SessionRowMenu(store: store, session: session, isPinned: isPinned).uiMenu
   }
 
+  /// Whether selecting `sessionID` changes what sits on screen (another
+  /// session, a pushed subagent, or the root session’s open in-app browser).
+  static func selectionChangesScreen(_ sessionID: String, in state: HomeFeature.State) -> Bool {
+    state.sessionDetail?.session?.id != sessionID
+      || !state.subagentStack.isEmpty
+      || state.sessionDetail?.browser.isOpen == true
+  }
+
   private func selectSession(_ sessionID: String) {
+    if let session = answersBeforeOpening(sessionID) {
+      let serverID = store.server.persistenceID
+      DrawerKeyboardHold.cardWillChange()
+      opening.answer(sessionID, as: arrival(of: session)) {
+        guard store.server.persistenceID == serverID else { return nil }
+        return rows(of: session)
+      } current: {
+        currentRows()
+      } then: {
+        // Server switched before the frame arrived: keep the new server's screen.
+        guard store.server.persistenceID == serverID else {
+          opening.putBack()
+          endSearch()
+          closeSessionDrawer()
+          return
+        }
+        let wasAlreadyOpen = store.sessionDetail?.session?.id == sessionID
+        chosenSessionID = sessionID
+        store.send(.sessionTapped(sessionID))
+        // Gone meanwhile, or already opened while rows were held (so SwiftUI
+        // won't push another update): restore the current session's rows and send.
+        if store.sessionDetail?.session?.id != sessionID || wasAlreadyOpen { opening.putBack() }
+        endSearch()
+        closeSessionDrawer()
+      }
+      return
+    }
+    opening.cancel()
+    let changesScreen = Self.selectionChangesScreen(sessionID, in: store.state)
     // Another session opens with the keyboard down from its first frame.
-    if sessionID != selectedSessionID { DrawerKeyboardHold.cardWillChange() }
+    if changesScreen { DrawerKeyboardHold.cardWillChange() }
     // An uncached session keeps the old one's card until it loads; the
     // drawer closes onto the one chosen, in the same update.
     chosenSessionID = sessionID
-    if selectedSessionID != sessionID { store.send(.sessionTapped(sessionID)) }
+    if changesScreen {
+      store.send(.sessionTapped(sessionID))
+    } else if store.state.isHidden(sessionID) {
+      store.send(.unhideSession(sessionID))
+    }
     endSearch()
     closeSessionDrawer()
+  }
+
+  /// Quick Session Opening: the drawer and the header answer a tap at once,
+  /// and the session follows on the next frame (`SessionOpening`). Only for a
+  /// session taking the root's place under a phone's open drawer.
+  private func answersBeforeOpening(_ sessionID: String) -> OpenCodeSession? {
+    guard opensSessionsQuickly, !reducedMotion, !UIAccessibility.isVoiceOverRunning, isSessionDrawerPresented,
+          store.catchUp == nil, store.subagentStack.isEmpty,
+          let detail = store.sessionDetail, detail.session?.id != sessionID, !detail.browser.isOpen,
+          let session = store.sessions.first(where: { $0.id == sessionID }), session.parentID == nil else { return nil }
+    return session
+  }
+
+  private func rows(of session: OpenCodeSession) -> SessionTranscriptView? {
+    guard let bridge = opening.transcript, let detail = store.state.openingRows(of: session) else { return nil }
+    return rows(from: Store(initialState: detail) { EmptyReducer() }, in: bridge)
+  }
+
+  private func currentRows() -> SessionTranscriptView? {
+    guard let bridge = opening.transcript,
+          let detail = store.scope(\.sessionDetail, action: \.sessionDetail.presented) else { return nil }
+    return rows(from: detail, in: bridge)
+  }
+
+  private func rows(from store: StoreOf<SessionFeature>, in bridge: SessionScrollEdgeBridge) -> SessionTranscriptView {
+    SessionTranscriptView(
+      store: store, scrollEdgeBridge: bridge, dismissKeyboard: {}, onPreviewImage: { _ in }, onOpenFile: { _ in },
+      top: .init(), holdsWorking: serverConnectionNotice != nil
+    )
+  }
+
+  /// nil while the screen it replaces shows more of its own than its rows and its name.
+  private func arrival(of session: OpenCodeSession) -> SessionOpening.Arrival? {
+    guard let detail = store.sessionDetail, detail.session != nil, detail.errorMessage == nil, !detail.hasPromptContent,
+          !detail.isAnsweringRequest, detail.voice == nil else { return nil }
+    return SessionOpening.Arrival(
+      identity: TranscriptIdentity(serverID: store.server.persistenceID, visit: 0, sessionID: session.id),
+      title: SessionView.headerTitle(of: session),
+      project: SessionListContext.project(for: session, in: store.projects)?.name
+    )
+  }
+
+  /// Cancels a pending Quick Session Opening and keeps `isSessionDrawerPresented`
+  /// aligned with the drawer controller, which already began closing on the tap.
+  func cancelOpening() {
+    guard opening.isAnswering else { return }
+    opening.cancel()
+    closeSessionDrawer()
+  }
+
+  /// Opens a session from a hardware keyboard shortcut (⌘1–⌘9, ⌥⌘↑/⌥⌘↓).
+  /// Unlike `selectSession`, checks `topDetail?.session?.id` so pressing a
+  /// root session’s shortcut while viewing a pushed subagent sends
+  /// `.sessionTapped` and pops back to the root, while already viewing that
+  /// session on top is a quiet no-op.
+  func selectSessionFromShortcut(_ sessionID: String) {
+    let wasAnswering = opening.isAnswering
+    opening.cancel()
+    guard store.topDetail?.session?.id != sessionID else {
+      if wasAnswering { closeSessionDrawer() }
+      return
+    }
+    DrawerKeyboardHold.cardWillChange()
+    if selectedSessionID != sessionID { chosenSessionID = sessionID }
+    store.send(.sessionTapped(sessionID))
+    endSearch()
+    closeSessionDrawer()
+  }
+
+  /// Opens the sidebar or slide-over drawer if hidden and focuses search (⌘F).
+  func focusDrawerSearchFromShortcut() {
+    let usesSidebar = !store.showsDrawerLabel
+    if usesSidebar {
+      if !store.isSidebarShown {
+        store.send(.settings(.sidebarToggled))
+      }
+    } else if !isSessionDrawerPresented {
+      setSessionDrawerPresented(true)
+    }
+    if !search.isSearching {
+      withAnimation(DrawerSearchPill.morph(opening: true, reduceMotion: reducedMotion)) {
+        search.isSearching = true
+      }
+    }
+    DrawerKeyboardHold.setDrawerSearching(true)
+    search.requestFocus()
+  }
+
+  /// Starts composer dictation when the hardware-keyboard shortcut is held.
+  /// Locks the hold immediately so the waveform bar shows without finger-drag
+  /// guides, while keeping the draft untouched until release or cancel.
+  func startDictationFromShortcut(in window: UIWindow?) -> Int? {
+    guard !SessionKeyboardShortcuts.isBlockedByOverlay(
+      state: store.state,
+      isBlockedByAppOverlay: isBlockedByAppOverlay,
+      hasPresentedModal: SessionKeyboardShortcuts.hasPresentedModalController(in: window)
+    ) else { return nil }
+    guard !search.isSearching, store.search.isEmpty else { return nil }
+    guard !(store.showsDrawerLabel && isSessionDrawerPresented) else { return nil }
+    guard store.sessionDetail?.callOwnsAudio != true else { return nil }
+    guard let top = store.topDetail, !top.isDictating, !top.isFinishingDictation else { return nil }
+    if let topID = store.subagentStack.ids.last {
+      store.send(.subagentStack(.element(id: topID, action: .micPressBegan)))
+      store.send(.subagentStack(.element(id: topID, action: .micPressInterrupted)))
+    } else {
+      store.send(.sessionDetail(.presented(.micPressBegan)))
+      store.send(.sessionDetail(.presented(.micPressInterrupted)))
+    }
+    guard let started = store.topDetail, started.isDictating else { return nil }
+    return started.dictationRecording
+  }
+
+  /// Finishes the keyboard-held dictation matching `recording` and inserts its words into the draft.
+  func finishDictationFromShortcut(recording: Int) {
+    if let child = store.subagentStack.last(where: { $0.isDictating && $0.dictationRecording == recording }) {
+      store.send(.subagentStack(.element(id: child.id, action: .dictationInsertTapped)))
+    } else if let detail = store.sessionDetail, detail.isDictating, detail.dictationRecording == recording {
+      store.send(.sessionDetail(.presented(.dictationInsertTapped)))
+    }
+  }
+
+  /// Discards the keyboard-held dictation matching `recording` without touching the draft.
+  func cancelDictationFromShortcut(recording: Int) {
+    if let child = store.subagentStack.last(where: { $0.isDictating && $0.dictationRecording == recording }) {
+      store.send(.subagentStack(.element(id: child.id, action: .micPressCancelled)))
+    } else if let detail = store.sessionDetail, detail.isDictating, detail.dictationRecording == recording {
+      store.send(.sessionDetail(.presented(.micPressCancelled)))
+    }
   }
 
   /// The drawer's own spring (`Motion.release`, `SessionDrawerContainer`)
@@ -415,7 +581,7 @@ private struct DrawerFooterTrailing: View {
           }
       }
     }
-    .animation(Motion.layout.animation(showsCall ? .enter : .exit, reduceMotion: reducedMotion), value: showsCall)
+    .animation(store.isDrawerOpen && store.hasConnected ? Motion.layout.animation(showsCall ? .enter : .exit, reduceMotion: reducedMotion) : nil, value: showsCall)
     .onChange(of: store.isDrawerOpen, initial: true) { _, open in floatingCallCenter.isDrawerOpen = open }
     .onChange(of: showsCall) { _, shows in if !shows { floatingCallCenter.drawerCallButton = nil } }
     .onDisappear {

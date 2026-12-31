@@ -22,6 +22,12 @@
     <string name="drawer_new_session">Yeni oturum</string>
     <string name="drawer_start_voice_call_description">Sesli arama başlat</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Oturumlar</string>
+    <string name="drawer_shortcut_search">Oturum ara</string>
+    <string name="drawer_shortcut_previous">Önceki oturum</string>
+    <string name="drawer_shortcut_next">Sonraki oturum</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Arşivlenenler</string>
     <string name="drawer_archived_search_placeholder">Arşivde ara</string>
@@ -38,20 +44,30 @@
     <string name="drawer_mark_as_unread">Okunmadı olarak işaretle</string>
     <string name="drawer_mute">Sessize al</string>
     <string name="drawer_unmute">Sessizden çıkar</string>
-    <string name="drawer_hide">Gizle</string>
     <string name="drawer_unhide">Göster</string>
     <string name="drawer_move_up">Yukarı taşı</string>
     <string name="drawer_move_down">Aşağı taşı</string>
 
     <!-- Section headers, shortcut rows and list footer -->
     <string name="drawer_section_pinned">Sabitlenenler</string>
-    <string name="drawer_section_recents">Son kullanılanlar</string>
-    <string name="drawer_section_open">Açık</string>
-    <string name="drawer_section_today">Bugün</string>
-    <string name="drawer_section_older">Daha eski</string>
-    <string name="drawer_show_all">Tümünü göster</string>
-    <string name="drawer_all_projects">Tüm projeler</string>
+    <string name="drawer_section_recent">Son kullanılanlar</string>
+    <string name="drawer_section_unread">Okunmamış</string>
+    <string name="drawer_section_running">Çalışıyor</string>
+    <string name="drawer_section_projects">Projeler</string>
+    <string name="drawer_section_collapsed_state">Daraltıldı</string>
+    <string name="drawer_section_expanded_state">Genişletildi</string>
+    <plurals name="drawer_show_more">
+        <item quantity="one">%1$d tane daha göster</item>
+        <item quantity="other">%1$d tane daha göster</item>
+    </plurals>
     <string name="drawer_new_session_in_project">%1$s projesinde yeni oturum</string>
+    <string name="drawer_list_options">Liste seçenekleri</string>
+    <string name="drawer_list_options_group_by">Gruplama</string>
+    <string name="drawer_list_options_show">Göster</string>
+    <string name="drawer_list_options_time">Zaman</string>
+    <string name="drawer_list_options_project_subtitle">Projeye göre gruplandığında gizlenir</string>
+    <string name="drawer_list_options_count">Oturum sayısı</string>
+    <string name="drawer_list_options_count_subtitle">Daraltılmış bölümlerde</string>
     <plurals name="drawer_catch_up_session_count">
         <item quantity="one">%1$d oturum</item>
         <item quantity="other">%1$d oturum</item>
@@ -79,11 +95,6 @@
         <item quantity="other">%1$d oturum silinsin mi?</item>
     </plurals>
     <string name="drawer_delete_sessions_message">Bu işlem oturumları tüm istemciler için sunucudan kaldırır.</string>
-
-    <!-- Inbox Sidebar -->
-    <string name="drawer_inbox_needs_input">Yanıtınız gerekiyor</string>
-    <string name="drawer_inbox_working">Çalışma</string>
-    <string name="drawer_inbox_unread">Okunmamış</string>
 
     <!-- Drawer button -->
     <string name="drawer_button_open_sessions_description">Oturumları aç</string>
@@ -142,6 +153,7 @@
         <item quantity="one">%1$d oturum silinemedi</item>
         <item quantity="other">%1$d oturum silinemedi</item>
     </plurals>
+    <string name="drawer_rename_session_error">“%1$s” yeniden adlandırılamadı</string>
     <string name="drawer_archive_error">“%1$s” arşivlenemedi</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">%1$d oturum arşivlenemedi</item>

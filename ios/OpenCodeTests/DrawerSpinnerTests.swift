@@ -11,7 +11,7 @@ import UIKit
 struct DrawerSpinnerTests {
   private let actions = DrawerListRowActions(
     select: {}, pressed: {}, menu: { UIMenu(children: []) }, beginDrag: { _, _ in }, lifted: { _ in },
-    togglePin: {}, toggleRead: {}, toggleMute: {}, toggleHidden: {}, archive: {}, delete: {}, movePinUp: {}, movePinDown: {}
+    togglePin: {}, rename: {}, toggleRead: {}, archive: {}, delete: {}, movePinUp: {}, movePinDown: {}
   )
 
   private func row(_ indicator: HomeFeature.State.Indicator, reducedMotion: Bool = false) -> DrawerListRow {
@@ -44,7 +44,7 @@ struct DrawerSpinnerTests {
   }
 
   private func spin(_ ring: DrawerListActivityRing) -> CAAnimation? {
-    ring.layer.animation(forKey: "spin")
+    ring.sweepLayer.animation(forKey: "spin")
   }
 
   private func findRing(in cell: DrawerListSessionCell) throws -> DrawerListActivityRing {
@@ -88,7 +88,7 @@ struct DrawerSpinnerTests {
       let fresh = try #require(spin(ring))
       #expect(fresh !== stalled, "An attached loop isn't trusted to be moving")
 
-      ring.layer.removeAllAnimations()
+      ring.sweepLayer.removeAllAnimations()
       resumeScene()
       #expect(spin(ring) != nil, "A dropped loop comes back")
 
@@ -106,7 +106,7 @@ struct DrawerSpinnerTests {
       host.addSubview(ring)
       ring.isSpinning = true
       let turn = try #require(spin(ring))
-      let now = ring.layer.convertTime(CACurrentMediaTime(), from: nil)
+      let now = ring.sweepLayer.convertTime(CACurrentMediaTime(), from: nil)
       let expected = now.truncatingRemainder(dividingBy: turn.duration)
       let drift = abs(turn.timeOffset - expected)
       #expect(min(drift, turn.duration - drift) < 0.05, "Phase \(turn.timeOffset) vs clock \(expected)")

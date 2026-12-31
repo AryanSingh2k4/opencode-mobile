@@ -8,7 +8,7 @@ import UIKit
 /// `SessionView`'s body is the whole screen: the composer riding the keyboard
 /// up, and typing into it, must not run it frame by frame or key by key.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .onePickerPerfProbeExclusive)
 struct SessionViewInvalidationTests {
   private func makeStore() -> StoreOf<SessionFeature> {
     let session = OpenCodeSession(
@@ -67,6 +67,7 @@ struct SessionViewInvalidationTests {
   private func stopWatching() {
     OnePickerPerfProbe.isEnabled = false
     ComposerTextPerfProbe.isEnabled = false
+    OnePickerPerfProbe.controller = nil
     OnePickerPerfProbe.reset()
     ComposerTextPerfProbe.reset()
   }
@@ -195,7 +196,9 @@ struct SessionViewInvalidationTests {
     }
     run(view, 0.5)
     store.send(.micPressLocked)
-    run(view, 0.6)
+    // Let the fold spring and its completion (settledRecording) finish
+    // before counting evaluations across heard words.
+    run(view, 0.85)
 
     startWatching()
     var words = ""

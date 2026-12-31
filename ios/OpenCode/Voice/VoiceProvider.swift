@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Sharing
 
@@ -5,15 +6,14 @@ import Sharing
 /// (`GET /api/experimental/voice/models`): its list, empty when it has no
 /// such route (an older OpenCode), or nothing when it didn't answer.
 nonisolated enum ServerVoiceModelsAnswer: Equatable, Sendable {
-  case listed([ServerVoiceModel])
+  case listed(ServerVoiceCatalog)
   case noAnswer
 
-  var models: [ServerVoiceModel] {
-    if case let .listed(models) = self { return models }
-    return []
+  var catalog: ServerVoiceCatalog? {
+    if case let .listed(catalog) = self { return catalog }
+    return nil
   }
 }
-
 extension SharedKey where Self == InMemoryKey<[String: ServerVoiceModelsAnswer]>.Default {
   /// Each saved server's last voice models answer, by `persistenceID`.
   /// Settings › Voice asks; calls read it to choose automatically.
@@ -69,23 +69,28 @@ nonisolated enum VoiceProviderState: Equatable, Sendable {
   case unknown
   case ready
   case noKey
+  /// The server offers models, none on an engine or transport this app speaks.
+  case unsupported
   case needsUpdate
   case offline
 
-  /// A server's state for `call`, from its models answer and voice support.
-  static func server(
-    _ answer: ServerVoiceModelsAnswer?, support: ServerVoiceSupport?, call: VoiceRoute.Server
-  ) -> Self {
+  /// A server's state, from its models answer and voice support: ready
+  /// while any model it lists can run here.
+  static func server(_ answer: ServerVoiceModelsAnswer?, support: ServerVoiceSupport?) -> Self {
     if support == .unsupported { return .needsUpdate }
     switch answer {
     case nil: return .unknown
     case .noAnswer: return .offline
-    case .listed([]): return support == .supported ? .unknown : .needsUpdate
-    case let .listed(models): return ServerVoiceModels.offers(call, in: models) ? .ready : .noKey
+    case let .listed(catalog):
+      if catalog.isEmpty { return support == .supported ? .unknown : .needsUpdate }
+      if !catalog.runnable.isEmpty { return .ready }
+      return catalog.listsOnlyUnsupported ? .unsupported : .noKey
     }
   }
-
   static func phone(hasKey: Bool) -> Self { hasKey ? .ready : .noKey }
+
+  /// The server listed its models and none can run here.
+  var listsNoModel: Bool { self == .noKey || self == .unsupported }
 
   /// Sentence case: a status, not a control.
   var label: String? {
@@ -93,6 +98,7 @@ nonisolated enum VoiceProviderState: Equatable, Sendable {
     case .unknown: nil
     case .ready: "Ready"
     case .noKey: "No key"
+    case .unsupported: "Not supported"
     case .needsUpdate: "Update OpenCode"
     case .offline: "Offline"
     }
@@ -103,6 +109,7 @@ nonisolated enum VoiceProviderState: Equatable, Sendable {
     case .unknown: nil
     case .ready: "checkmark.circle.fill"
     case .noKey: "exclamationmark.circle.fill"
+    case .unsupported: "nosign"
     case .needsUpdate: "arrow.down.circle.fill"
     case .offline: "wifi.slash"
     }
@@ -115,28 +122,52 @@ nonisolated struct VoiceReadiness: Equatable, Sendable {
   var support: [String: ServerVoiceSupport] = [:]
   var hasPhoneKey = false
   var engine: VoiceEngine = .gptLive
+  var modelChoice: ServerVoiceModelChoice = .unset
+  /// The lab's forced engine (`VoiceLabDemo.overrideEngine`).
+  var forcedEngine: VoiceRoute.Server? = nil
 
-  /// The server call a provider on a server would start.
-  func call(_ provider: ServerVoiceProvider) -> VoiceRoute.Server {
-    provider == .geminiLive ? .geminiLive : .openAI(engine == .gptLive ? .gptLive : .realtime)
+  func state(of server: OpenCodeServer) -> VoiceProviderState {
+    .server(answers[server.persistenceID], support: support[server.persistenceID])
   }
 
-  func state(of server: OpenCodeServer, provider: ServerVoiceProvider = .openAI) -> VoiceProviderState {
-    .server(answers[server.persistenceID], support: support[server.persistenceID], call: call(provider))
+  /// The models `server` lists that can run here, in its order.
+  func models(of server: OpenCodeServer) -> [BrokeredVoiceModel] {
+    guard support[server.persistenceID] != .unsupported else { return [] }
+    return answers[server.persistenceID]?.catalog?.runnable ?? []
   }
 
-  /// Who'd run `provider`'s calls on `server`: OpenCode when its Console
-  /// connection hosts them there.
-  func brand(of server: OpenCodeServer, provider: ServerVoiceProvider) -> VoiceProviderOption.Brand {
-    if provider == .geminiLive { return .gemini }
-    let models = answers[server.persistenceID]?.models ?? []
-    return ServerVoiceModels.hostedByOpenCode(call(.openAI), in: models) ? .openCode : .openAI
+  /// The model a call through `server` runs on.
+  func model(of server: OpenCodeServer, provider: ServerVoiceProvider) -> BrokeredVoiceModel? {
+    guard support[server.persistenceID] != .unsupported, let catalog = answers[server.persistenceID]?.catalog else {
+      return nil
+    }
+    let preference = forcedEngine.map { ServerVoicePreference.engine($0) }
+      ?? ServerVoicePreference(modelChoice, legacyProvider: provider, legacyEngine: engine)
+    return catalog.select(preference)
   }
 }
 
 /// A provider calls can use, and where it runs.
 nonisolated struct VoiceProviderOption: Equatable, Identifiable, Sendable {
-  enum Brand: Equatable, Sendable { case openAI, openCode, gemini, openAIAccount }
+  enum Brand: Equatable, Sendable {
+    case openAI, openCode, gemini, xAI, custom, openAIAccount
+
+    /// The tile for a listed model: who runs it, whatever engine it speaks.
+    init(_ model: BrokeredVoiceModel) {
+      switch model.provider {
+      case .openAI: self = .openAI
+      case .openCode: self = .openCode
+      case .xAI: self = .xAI
+      case .google: self = .gemini
+      case .custom: self = .custom
+      }
+    }
+
+    /// The tile while a server hasn't listed its models.
+    init(unlisted provider: ServerVoiceProvider) {
+      self = provider == .geminiLive ? .gemini : .openAI
+    }
+  }
   enum Place: Equatable, Sendable {
     case server(OpenCodeServer)
     case phone
@@ -149,10 +180,12 @@ nonisolated struct VoiceProviderOption: Equatable, Identifiable, Sendable {
   /// What picking it stores in Voice Provider.
   let choice: VoiceServerChoice
   let provider: ServerVoiceProvider
+  /// The listed model it runs; nil on this iPhone or before the server lists one.
+  var model: BrokeredVoiceModel? = nil
 
   var id: String {
     switch place {
-    case let .server(server): "\(server.persistenceID)|\(provider.rawValue)"
+    case let .server(server): "\(server.persistenceID)|\(model.map { "model:\($0.id)" } ?? provider.rawValue)"
     case .phone: "phone"
     }
   }
@@ -164,13 +197,18 @@ nonisolated struct VoiceProviderOption: Equatable, Identifiable, Sendable {
     }
   }
 
+  /// The server's name for its model. The fixed titles are for this
+  /// iPhone's account and for a server that hasn't listed models.
   var title: String {
+    if let model { return model.name }
     switch brand {
-    case .openAI: "OpenAI"
-    case .openCode: "OpenCode"
-    case .gemini: "Gemini Live"
-    case .openAIAccount: "Your OpenAI Account"
-    case nil: placeName
+    case .openAI: return "OpenAI"
+    case .openCode: return "OpenCode"
+    case .gemini: return "Gemini Live"
+    case .xAI: return "xAI"
+    case .custom: return "Custom Provider"
+    case .openAIAccount: return "Your OpenAI Account"
+    case nil: return placeName
     }
   }
 
@@ -205,31 +243,36 @@ nonisolated struct VoiceProviderCatalog: Equatable, Sendable {
       place: .phone, brand: .openAIAccount, state: .phone(hasKey: readiness.hasPhoneKey),
       choice: .phone, provider: .openAI
     )
-    func option(_ server: OpenCodeServer, _ provider: ServerVoiceProvider) -> VoiceProviderOption {
-      let state = readiness.state(of: server, provider: provider)
+    func option(_ server: OpenCodeServer, _ provider: ServerVoiceProvider, _ model: BrokeredVoiceModel?) -> VoiceProviderOption {
+      let state = readiness.state(of: server)
+      let brand: VoiceProviderOption.Brand? = if let model {
+        VoiceProviderOption.Brand(model)
+      } else if state == .unknown {
+        // A server that brokers calls but can't say whose.
+        VoiceProviderOption.Brand(unlisted: provider)
+      } else {
+        nil
+      }
       return VoiceProviderOption(
-        // Unknown: a server that brokers calls but can't say whose; OpenAI's, as it starts them.
-        place: .server(server),
-        brand: state == .ready || state == .unknown ? readiness.brand(of: server, provider: provider) : nil,
+        place: .server(server), brand: brand,
         // Always the server itself: picking the connected one must survive a switch.
         state: state, choice: VoiceServerChoice(server),
-        provider: provider
+        provider: provider, model: model
       )
     }
     switch pick.place {
     case .phone: active = account
-    case let .server(server): active = option(server, pick.provider)
+    case let .server(server): active = option(server, pick.provider, pick.model)
     }
     let activeID = active.id
     let servers = [connected].compactMap { $0 } + otherServers
     var ready: [VoiceProviderOption] = []
     var unavailable: [VoiceProviderOption] = []
     for server in servers {
-      let offers = ServerVoiceProvider.allCases.map { option(server, $0) }.filter(\.isReady)
+      let offers = readiness.models(of: server).map { option(server, VoiceRoute.server($0.route).provider, $0) }
       if offers.isEmpty {
-        // The server's own state for an OpenAI call says why it can't; one
-        // not heard from yet isn't listed.
-        let shown = option(server, .openAI)
+        // The server's own state says why it can't; one not heard from yet isn't listed.
+        let shown = option(server, .openAI, nil)
         if shown.id != activeID, shown.state != .unknown { unavailable.append(shown) }
       } else {
         ready += offers.filter { $0.id != activeID }
@@ -246,6 +289,8 @@ nonisolated struct VoicePick: Equatable, Sendable {
   let provider: ServerVoiceProvider
   /// Chosen automatically: when the call can't start there, it may move on.
   let isAutomatic: Bool
+  /// The listed model the call runs on (`ServerVoiceCatalog.select`).
+  var model: BrokeredVoiceModel? = nil
 
   var server: OpenCodeServer? {
     if case let .server(server) = place { return server }
@@ -257,12 +302,19 @@ nonisolated struct VoicePick: Equatable, Sendable {
   /// server counts until it's known it can't (its support check still
   /// decides); another server only once it's known ready. With none ready,
   /// the connected server, whose failure says why. A pick is never swapped;
-  /// one no longer saved chooses automatically, and so does Automatic only
-  /// for OpenAI.
+  /// one no longer saved chooses automatically. On whichever server, the
+  /// model is the saved one, else the server's default, else its first.
   static func resolve(
     choice: VoiceServerChoice, provider: ServerVoiceProvider,
     connected: OpenCodeServer?, saved: [OpenCodeServer], readiness: VoiceReadiness
   ) -> Self {
+    func on(_ server: OpenCodeServer, _ provider: ServerVoiceProvider, automatic: Bool) -> VoicePick {
+      let model = readiness.model(of: server, provider: provider)
+      return VoicePick(
+        place: .server(server), provider: model.map { VoiceRoute.server($0.route).provider } ?? provider,
+        isAutomatic: automatic, model: model
+      )
+    }
     switch choice {
     case .phone:
 #if APP_STORE
@@ -272,23 +324,23 @@ nonisolated struct VoicePick: Equatable, Sendable {
       return VoicePick(place: .phone, provider: .openAI, isAutomatic: false)
 #endif
     case .connected:
-      if let connected { return VoicePick(place: .server(connected), provider: provider, isAutomatic: false) }
+      if let connected { return on(connected, provider, automatic: false) }
     case .saved:
       if let server = choice.savedServer(in: saved) {
-        return VoicePick(place: .server(server), provider: provider, isAutomatic: false)
+        return on(server, provider, automatic: false)
       }
       if let connected, choice.savedServer(in: [connected]) != nil {
-        return VoicePick(place: .server(connected), provider: provider, isAutomatic: false)
+        return on(connected, provider, automatic: false)
       }
     case .automatic:
       // Gemini Live picked as the provider is a pick too: it stays on the
       // connected server (before Voice Provider, that's where it ran).
       if provider == .geminiLive, let connected {
-        return VoicePick(place: .server(connected), provider: provider, isAutomatic: false)
+        return on(connected, provider, automatic: false)
       }
     }
     if let connected, [.ready, .unknown].contains(readiness.state(of: connected)) {
-      return VoicePick(place: .server(connected), provider: .openAI, isAutomatic: true)
+      return on(connected, .openAI, automatic: true)
     }
 #if !APP_STORE
     if readiness.hasPhoneKey {
@@ -297,15 +349,14 @@ nonisolated struct VoicePick: Equatable, Sendable {
 #endif
     let others = saved.filter { $0.persistenceID != connected?.persistenceID }
     if let ready = others.first(where: { readiness.state(of: $0) == .ready }) {
-      return VoicePick(place: .server(ready), provider: .openAI, isAutomatic: true)
+      return on(ready, .openAI, automatic: true)
     }
     if let connected {
-      return VoicePick(place: .server(connected), provider: .openAI, isAutomatic: true)
+      return on(connected, .openAI, automatic: true)
     }
     return VoicePick(place: .phone, provider: .openAI, isAutomatic: true)
   }
 }
-
 /// Where Settings opens from a failed call's card: Settings › Voice, its
 /// Voice Provider page, or Your OpenAI Account under it.
 nonisolated enum VoiceSettingsPage: Equatable, Sendable {
@@ -359,7 +410,7 @@ nonisolated struct VoiceCallDiagnosis: Equatable, Sendable {
   /// `message` is the failure's text; `route` the call's, and `place` the
   /// server that brokered it.
   static func diagnose(message: String, route: VoiceRoute, place: String?) -> Self {
-    if message == VoiceAudioError.microphoneDenied.errorDescription {
+    if VoiceCallUserMessage.isMicrophoneDenied(message: message) {
       return VoiceCallDiagnosis(sentence: message, fix: .openSettings, place: nil)
     }
     let server = place ?? "Your server"
@@ -371,10 +422,13 @@ nonisolated struct VoiceCallDiagnosis: Equatable, Sendable {
     }
     if case .server = route {
       let lowered = message.lowercased()
-      let sentence = if message == ServerVoiceError.missingKeyNotice || lowered.contains("api key") || lowered.contains("sign-in") {
+      let sentence = if message == ServerVoiceError.unsupportedModelsNotice {
+        "This app doesn’t support the voice models on \(server)."
+      } else if message == ServerVoiceError.missingKeyNotice || lowered.contains("api key") || lowered.contains("sign-in") {
         "\(server) doesn’t have a key for voice calls."
-      } else if message == RealtimePreflightError.noConnection.errorDescription || lowered.contains("offline")
-        || lowered.contains("could not connect") || lowered.contains("timed out") {
+      } else if message == RealtimePreflightError.noConnection.errorDescription || lowered.contains("no connection")
+        || lowered.contains("offline") || lowered.contains("could not connect") || lowered.contains("couldn’t connect")
+        || lowered.contains("timed out") {
         "Couldn’t reach \(server)."
       } else {
         "\(server) couldn’t start the call."
@@ -387,7 +441,7 @@ nonisolated struct VoiceCallDiagnosis: Equatable, Sendable {
     if let engine = route.engine, message == VoiceRoute.Reason.missingPhoneKey(engine).message {
       return VoiceCallDiagnosis(sentence: missingKey(engine), fix: phoneFix, place: nil)
     }
-    return VoiceCallDiagnosis(sentence: message, fix: phoneFix, place: nil)
+    return VoiceCallDiagnosis(sentence: VoiceCallUserMessage.sanitizeDisplayMessage(message), fix: phoneFix, place: nil)
   }
 
 #if APP_STORE
@@ -404,4 +458,177 @@ nonisolated struct VoiceCallDiagnosis: Equatable, Sendable {
     "Add your \(engine.provider.name) API key to call from this iPhone."
   }
 #endif
+}
+
+/// Plain-English copy and content-free log summaries for voice call errors:
+/// preserves curated voice/server/auth messages while hiding raw `AVFAudio`,
+/// `NSOSStatusErrorDomain`, `NSURLErrorDomain`, and unlocalized `NSError` text.
+nonisolated enum VoiceCallUserMessage {
+  static let avfAudioErrorDomain = "com.apple.coreaudio.avfaudio"
+  private static let audioErrorDomains: Set<String> = [
+    avfAudioErrorDomain,
+    NSOSStatusErrorDomain,
+    AVFoundationErrorDomain,
+  ]
+  private static let networkErrorDomains: Set<String> = [
+    NSURLErrorDomain,
+    NSPOSIXErrorDomain,
+    "kCFErrorDomainCFNetwork",
+  ]
+  private static let rawDomainMarkers: [String] = [
+    "com.apple.coreaudio",
+    "NSOSStatusErrorDomain",
+    "AVFoundationErrorDomain",
+    "NSURLErrorDomain",
+    "kCFErrorDomainCFNetwork",
+    "NSPOSIXErrorDomain",
+    "NSCocoaErrorDomain",
+    "OpenCodeClientError",
+    "OSStatus",
+  ]
+
+  static let audioStartFallback = "Couldn’t start call audio. Try again in a moment."
+  static let audioContinueFallback = "Couldn’t keep call audio running"
+  static let networkStartFallback = "Couldn’t connect to voice right now"
+  static let networkContinueFallback = "The voice connection was lost."
+  static let callStartFallback = "Couldn’t start the voice call"
+  static let callContinueFallback = "Couldn’t continue the voice call"
+  static let floatingBarFallback = "Couldn’t connect"
+
+  static func isMicrophoneDenied(message: String) -> Bool {
+    message == VoiceAudioError.microphoneDenied.errorDescription
+  }
+
+  static func isUnsupportedServerVoice(_ error: any Error) -> Bool {
+    if let server = error as? ServerVoiceError {
+      return server == .unsupportedRoute
+    }
+    if let rejected = error as? LiveRTCRejected {
+      return rejected.status == 404 || rejected.message == ServerVoiceError.unsupportedServerNotice
+    }
+    if case let .closed(reason) = error as? RealtimeClientError {
+      return reason == ServerVoiceError.unsupportedServerNotice
+    }
+    return false
+  }
+
+  static func serviceReason(for error: any Error) -> String? {
+    if let server = error as? ServerVoiceError { return server.errorDescription }
+    if let rejected = error as? LiveRTCRejected { return rejected.message }
+    if case let .closed(reason) = error as? RealtimeClientError { return reason }
+    if let preflight = error as? RealtimePreflightError { return preflight.errorDescription }
+    if let client = error as? OpenCodeClientError { return client.message }
+    if let localized = error as? any LocalizedError { return localized.errorDescription }
+    return nil
+  }
+
+  static func message(for error: any Error, didConnect: Bool = false) -> String {
+    if let audio = error as? VoiceAudioError, let description = audio.errorDescription {
+      return description
+    }
+    if let server = error as? ServerVoiceError, let description = server.errorDescription {
+      return sanitizeDisplayMessage(description, didConnect: didConnect)
+    }
+    if let preflight = error as? RealtimePreflightError, let description = preflight.errorDescription {
+      return sanitizeDisplayMessage(description, didConnect: didConnect)
+    }
+    if let client = error as? RealtimeClientError, let description = client.errorDescription {
+      return sanitizeDisplayMessage(description, didConnect: didConnect)
+    }
+    if let rejected = error as? LiveRTCRejected {
+      return sanitizeDisplayMessage(rejected.message, didConnect: didConnect)
+    }
+    if let clientError = error as? OpenCodeClientError {
+      return sanitizeDisplayMessage(clientError.message, didConnect: didConnect)
+    }
+    if error is URLError {
+      return didConnect ? networkContinueFallback : networkStartFallback
+    }
+    let nsError = error as NSError
+    if audioErrorDomains.contains(nsError.domain) {
+      switch nsError.code {
+      case AVAudioSession.ErrorCode.siriIsRecording.rawValue:
+        return "Couldn’t start call audio while Siri is listening"
+      case AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue,
+           AVAudioSession.ErrorCode.insufficientPriority.rawValue,
+           AVAudioSession.ErrorCode.isBusy.rawValue:
+        return "Couldn’t start call audio while another app is using the mic"
+      default:
+        return didConnect ? audioContinueFallback : audioStartFallback
+      }
+    }
+    if networkErrorDomains.contains(nsError.domain) {
+      return didConnect ? networkContinueFallback : networkStartFallback
+    }
+    if let localized = error as? any LocalizedError, let description = localized.errorDescription {
+      return sanitizeDisplayMessage(description, didConnect: didConnect)
+    }
+    return didConnect ? callContinueFallback : callStartFallback
+  }
+
+  static func sanitizeDisplayMessage(
+    _ raw: String,
+    didConnect: Bool = false,
+    fallback: String? = nil
+  ) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let defaultFallback = fallback ?? (didConnect ? callContinueFallback : callStartFallback)
+    guard !trimmed.isEmpty else { return defaultFallback }
+    if trimmed.localizedCaseInsensitiveContains("com.apple.coreaudio")
+      || trimmed.contains("NSOSStatusErrorDomain")
+      || trimmed.contains("AVFoundationErrorDomain")
+      || trimmed.contains("OSStatus") {
+      return fallback ?? (didConnect ? audioContinueFallback : audioStartFallback)
+    }
+    if trimmed.contains("NSURLErrorDomain")
+      || trimmed.contains("kCFErrorDomainCFNetwork")
+      || trimmed.contains("NSPOSIXErrorDomain") {
+      return fallback ?? (didConnect ? networkContinueFallback : networkStartFallback)
+    }
+    if trimmed.localizedCaseInsensitiveContains("the operation couldn")
+      || rawDomainMarkers.contains(where: { trimmed.contains($0) }) {
+      return defaultFallback
+    }
+    return trimmed
+  }
+
+  /// One-line floating call bar status: never raw NSError/OSStatus or multi-line dumps.
+  static func statusBarMessage(for raw: String) -> String {
+    let sanitized = sanitizeDisplayMessage(raw)
+    let firstLine = sanitized.split(whereSeparator: \.isNewline).first.map(String.init) ?? sanitized
+    var line = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
+    if line.hasSuffix(".") {
+      line.removeLast()
+    }
+    return line.isEmpty ? floatingBarFallback : line
+  }
+
+  /// Content-free identifier for `AppLog.voice` (`domain/code`, plus FourCC when printable).
+  static func diagnosticSummary(for error: any Error) -> String {
+    if error is CancellationError { return "cancelled" }
+    if let clientError = error as? OpenCodeClientError { return clientError.logSummary }
+    let nsError = error as NSError
+    var summary = "\(nsError.domain)/\(nsError.code)"
+    if let fourCC = fourCC(for: nsError.code) {
+      summary += " (\(fourCC))"
+    }
+    if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+      summary += " (\(underlying.domain)/\(underlying.code))"
+    }
+    return summary
+  }
+
+  private static func fourCC(for code: Int) -> String? {
+    guard let raw = UInt32(exactly: code) ?? Int32(exactly: code).map(UInt32.init(bitPattern:)) else {
+      return nil
+    }
+    let bytes = [
+      UInt8((raw >> 24) & 0xFF),
+      UInt8((raw >> 16) & 0xFF),
+      UInt8((raw >> 8) & 0xFF),
+      UInt8(raw & 0xFF),
+    ]
+    guard bytes.allSatisfy({ (0x20...0x7E).contains($0) }) else { return nil }
+    return String(bytes: bytes, encoding: .ascii)
+  }
 }

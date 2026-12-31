@@ -67,10 +67,12 @@ extension TranscriptListViewController {
       isSceneInBackground = readSceneInBackground()
       configureEmptyCell(cell, row: row, pulsePaused: emptyPulsePaused)
     }
-    if let item, let inserted = pendingEntrances.removeValue(forKey: item),
+    if let item, let inserted = visit.pendingEntrances.removeValue(forKey: item),
        CACurrentMediaTime() - inserted.time < RowEntrance.window {
       RowEntrance.add(to: cell, style: inserted.style)
     }
+    // Prepared ahead of the scroll, and its content changed size since.
+    if let item, (cell as? TranscriptHostingCell)?.needsMeasurement == true { scheduleRowResize(for: item) }
     if !isApplyingSnapshot, !isExecutingCommands, !isInLayoutSubviews, case .message? = item, establishContentLayoutIfNeeded() {
       reportLayoutChanged()
     }
@@ -87,10 +89,10 @@ extension TranscriptListViewController {
     // The departing cell's own row: the snapshot may already have dropped `.empty`.
     if let row = (cell as? TranscriptHostingCell)?.emptyRow { configureEmptyCell(cell, row: row, pulsePaused: true) }
     // A reload ends one cell's display while its row stays on screen.
-    guard let item = dataSource.itemIdentifier(for: indexPath), growths[item] == nil,
+    guard let item = dataSource.itemIdentifier(for: indexPath), visit.growths[item] == nil,
           layoutFrame(at: indexPath)?.intersects(collectionView.bounds) != true
     else { return }
-    settledHeights[item] = nil
+    visit.settledHeights[item] = nil
   }
 
   /// The loading pulse and hosted timelines stop in a background scene, behind
@@ -115,7 +117,7 @@ extension TranscriptListViewController {
     TranscriptEmptyRow(
       isLoading: configuration.isLoading,
       showsEmptyState: configuration.showsEmptyState,
-      loadingSince: emptyLoadingSince
+      loadingSince: visit.emptyLoadingSince
     )
   }
 
@@ -158,13 +160,22 @@ extension TranscriptListViewController {
     // control lent it: its end goes to the page on top.
     if borrowedDrag.isActive, emptyPulsePaused {
       cancelBorrowedDrag()
-      if !collectionView.isTracking { isUserGestureActive = false }
+      if !collectionView.isTracking { visit.isUserGestureActive = false }
     }
     guard timelineGate.isPaused != emptyPulsePaused else { return }
     updateEmptyPulse()
     if timelineGate.isPaused {
+      cancelBorrowedDrag()
+      if !collectionView.isTracking { visit.isUserGestureActive = false }
+      forgetScrollToTop(reason: "covered")
+      disarmTouchedSelection()
+      clearReplySelection()
+      markHandoff?.cancel()
+      TouchProbe.transcriptPageChanged(reason: "covered")
       landOffscreenMotion()
     } else {
+      releaseStrandedGesture(reason: "uncovered")
+      TouchProbe.transcriptPageChanged(reason: "uncovered")
       // A New mark that landed while covered is decided on the screen it's read on.
       landOnNewMessagesIfBack()
     }
@@ -173,10 +184,12 @@ extension TranscriptListViewController {
   @objc func sceneEnteredBackground(_ note: Notification) {
     guard note.object as? UIScene === view.window?.windowScene else { return }
     isSceneInBackground = true
+    inlineAudioPlayer.pause()
+    inlineVideoPlayer.pause()
     markHandoff?.cancel()
     releaseKeyboardPlace(expectingKeyboardReturn: false, animated: false)
     cancelBorrowedDrag()
-    if !collectionView.isTracking { isUserGestureActive = false }
+    if !collectionView.isTracking { visit.isUserGestureActive = false }
     updateEmptyPulse()
     landOffscreenMotion()
   }
@@ -190,6 +203,7 @@ extension TranscriptListViewController {
     // never reported its end.
     releaseStrandedGesture(reason: "foreground")
     updateEmptyPulse()
+    recheckMissingMedia()
     // Before the scene's first frame back: the reader arrives on the decision.
     landOnNewMessagesIfBack(inFront: true)
   }
@@ -235,7 +249,7 @@ extension TranscriptListViewController {
 #if DEBUG
       configurationsForTesting[stableID, default: 0] += 1
 #endif
-      guard let row = messageRowsByStableID[stableID] else { return }
+      guard let row = visit.messageRowsByStableID[stableID] else { return }
       // One root view for both kinds of row, so a pending message and the
       // delivered message it promotes into keep their SwiftUI identity.
       let entry: TranscriptEntry?
@@ -250,7 +264,7 @@ extension TranscriptListViewController {
         (entry, queued, failure, note) = (nil, value, nil, deliveryNote)
         cell.layoutProbe.rowKind = "pending"
       }
-      let props = rowPropsByStableID[stableID] ?? RowProps()
+      let props = visit.rowPropsByStableID[stableID] ?? RowProps()
       let rowGrowth = imageGrowth(for: stableID)
       let canEditMessage = !configuration.isRunning && configuration.sessionID != nil
       cell.contentConfiguration = hosted(tuning: layoutTuning) {
@@ -272,19 +286,25 @@ extension TranscriptListViewController {
           onOpenFile: { [weak self] in self?.onOpenFile($0) },
           disclosure: disclosure,
           revealArrival: (entry?.userMessageID ?? queued?.id).flatMap(agentReveal.arrival(of:)),
-          run: userRunsByStableID[stableID] ?? .alone,
+          run: visit.userRunsByStableID[stableID] ?? .alone,
           send: { [weak self] in self?.send($0) }
         )
+        .environment(\.transcriptRowHost, cell.rowHost)
         .environment(\.transcriptTextReveal, textReveal)
         .environment(\.imagePreviews, true)
         .environment(\.agentImageRowGrowth, rowGrowth)
         .environment(\.linkPreviewStore, linkPreviews)
+        .environment(\.inlineAudioPlayer, inlineAudioPlayer)
+        .environment(\.inlineVideoPlayer, inlineVideoPlayer)
+        .environment(\.mediaAvailability, mediaAvailability)
+        .environment(\.mediaFallbackPaths, mediaFallbackPaths())
+        .environment(\.inlineMediaActions, inlineMediaActions)
         .environment(\.linkPreviewRevision, linkPreviews.revision(of: stableID))
         .environment(\.linkPreviewRow, stableID)
         .environment(\.sessionLinks, SessionLinkContext(targets: configuration.sessionLinks, row: stableID) { [weak self] ids in
           self?.sessionLinksAppeared(ids, row: stableID)
         })
-        .environment(\.promotionMorph, morphingItems.contains(.message(stableID)))
+        .environment(\.promotionMorph, visit.morphingItems.contains(.message(stableID)))
       }
     }
 
@@ -322,13 +342,11 @@ extension TranscriptListViewController {
         // Pinned to the top like message rows, so it grows in clipped.
         TopAnchoredRow {
           let activity = configuration.working ?? WorkingActivity(needsInput: configuration.hasPendingRequests)
-          WorkingLineRow(
-            activity: activity,
-            showsMoveToBackground: configuration.showsMoveToBackground,
-            onMoveToBackground: { [weak self] in self?.send(.moveToBackgroundTapped) }
-          )
+          WorkingLineRow(activity: activity)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .reportsRowHeight()
         }
+        .environment(\.transcriptRowHost, cell.rowHost)
         // Cells don't inherit the session's environment. The run's key
         // names the orb, so it keeps its pose across reuse, remounts, and
         // a draft becoming its session.
@@ -389,12 +407,13 @@ extension TranscriptListViewController {
     } else if !ownEdge {
       cell.mask = nil
     }
-    if growths[itemID] != nil, let edge = growthEdges[itemID] { cell.adoptGrowthEdge(edge) }
+    if visit.growths[itemID] != nil, let edge = visit.growthEdges[itemID] { cell.adoptGrowthEdge(edge) }
     switch itemID {
     case .message, .working:
       cell.fittedHeight = { [weak self] measured, frame in
         self?.fittedHeight(for: itemID, measured: measured, frame: frame) ?? measured
       }
+      cell.onNaturalHeightMismatch = { [weak self] in self?.scheduleRowResize(for: itemID) }
     case .empty:
       cell.fittedHeight = { [weak self] measured, _ in
         self?.fittedEmptyHeight(measured: measured) ?? measured
@@ -423,7 +442,7 @@ extension TranscriptListViewController {
     supersededQueuedIDs: Set<String>
   ) -> (items: [ItemID], queuedItems: [ItemID]) {
     let entryRows = configuration.entries.map { entry in
-      (entryStableIDs[entry.id] ?? entry.id, MessageRow.entry(
+      (visit.entryStableIDs[entry.id] ?? entry.id, MessageRow.entry(
         entry,
         failure: entry.userMessageID.flatMap { configuration.failedSends[$0] },
         note: entry.userMessageID.flatMap { configuration.deliveryNotes[$0] }
@@ -434,7 +453,7 @@ extension TranscriptListViewController {
         ($0.isCompaction || !$0.text.isEmpty || !$0.images.isEmpty || !$0.files.isEmpty) && !supersededQueuedIDs.contains($0.id)
       }
       .map { input in
-        (queuedStableIDs[input.id] ?? input.id, MessageRow.queued(input, note: configuration.deliveryNotes[input.id]))
+        (visit.queuedStableIDs[input.id] ?? input.id, MessageRow.queued(input, note: configuration.deliveryNotes[input.id]))
       }
     var rowsByStableID: [String: MessageRow] = [:]
     var propsByStableID: [String: RowProps] = [:]
@@ -452,8 +471,8 @@ extension TranscriptListViewController {
           var props = RowProps()
           props.isGrowing = stableID == growingStableID
           if !configuration.isRunning, configuration.sessionID != nil,
-             case .userGroup = entry, failure == nil, note == nil,
-             TranscriptUserMessage(entry: entry)?.isFromAgent == false {
+             failure == nil, note == nil,
+             TranscriptUserMessage.isEditableUserEntry(entry) {
             props.canEditMessage = true
           }
           if case let .single(.runError(id, _)) = entry, configuration.actionableRunErrorID == id {
@@ -468,8 +487,11 @@ extension TranscriptListViewController {
               )
             }
           }
-          if !configuration.sessionLinks.isEmpty, let ids = sessionLinkIDsByStableID[stableID] {
-            props.sessionLinks = configuration.sessionLinks.filter { ids.contains($0.key) }
+          if !configuration.sessionLinks.isEmpty, let ids = visit.sessionLinkIDsByStableID[stableID] {
+            props.sessionLinks = Dictionary(
+              ids.compactMap { id in configuration.sessionLinks[id].map { (id, $0) } },
+              uniquingKeysWith: { _, new in new }
+            )
           }
           if props != RowProps() { propsByStableID[stableID] = props }
         case let .queued(input, _):
@@ -485,8 +507,8 @@ extension TranscriptListViewController {
     if entryItems.count + queuedItems.count != entryRows.count + queuedRows.count {
       assertionFailure("Duplicate transcript row stable ids: \(Dictionary(grouping: entryRows.map(\.0) + queuedRows.map(\.0), by: { $0 }).filter { $0.value.count > 1 }.keys.sorted())")
     }
-    messageRowsByStableID = rowsByStableID
-    rowPropsByStableID = propsByStableID
+    visit.messageRowsByStableID = rowsByStableID
+    visit.rowPropsByStableID = propsByStableID
 
     var items: [ItemID] = []
     // A draft's setup sits above the composer instead.
@@ -505,8 +527,8 @@ extension TranscriptListViewController {
     items.append(contentsOf: entryItems)
     // Above the first entry the reader hadn't seen, unless it all fit.
     if let mark = configuration.newMessages,
-       Self.drawsNewMessagesDivider(mark, fitting: fittingNewMessages, decision: newMessagesDecision),
-       let index = items.firstIndex(of: .message(entryStableIDs[mark.entryID] ?? mark.entryID)) {
+       Self.drawsNewMessagesDivider(mark, fitting: visit.fittingNewMessages, decision: visit.newMessagesDecision),
+       let index = items.firstIndex(of: .message(visit.entryStableIDs[mark.entryID] ?? mark.entryID)) {
       items.insert(.newDivider, at: index)
     }
     // Working closes the transcript; steering messages wait below it until
@@ -514,7 +536,7 @@ extension TranscriptListViewController {
     // place (`promotesPastWorking`), so Working stays last.
     if configuration.isRunning { items.append(.working) }
     items.append(contentsOf: queuedItems)
-    userRunsByStableID = Self.userRuns(in: items, rows: rowsByStableID)
+    visit.userRunsByStableID = Self.userRuns(in: items, rows: rowsByStableID)
     return (items, queuedItems)
   }
 
@@ -558,7 +580,7 @@ extension TranscriptListViewController {
       }
       var member = UserMessageRun.Member(pending: false, endsRun: failure != nil || note != nil || carriesCallLog(files))
       let text = items.lazy.compactMap { item -> String? in
-        if case let .userText(_, text, _) = item { return text }
+        if case let .userText(_, text, _, _) = item { return text }
         return nil
       }.first ?? ""
       let hasAttachments = items.contains { item in
@@ -581,7 +603,7 @@ extension TranscriptListViewController {
   func lastKeptEntryIndex(in items: [ItemID], oldItems: Set<ItemID>) -> Int? {
     items.lastIndex { item in
       guard oldItems.contains(item), case let .message(stableID) = item,
-            case .entry? = messageRowsByStableID[stableID] else { return false }
+            case .entry? = visit.messageRowsByStableID[stableID] else { return false }
       return true
     }
   }
@@ -616,9 +638,9 @@ extension TranscriptListViewController {
   /// and asked about once per screen, unless a lookup failed and the screen
   /// forgot the ID (`forgetSessionLinks`): then it asks again.
   func sessionLinksAppeared(_ ids: [String], row stableID: String) {
-    let known = sessionLinkIDsByStableID[stableID, default: []]
+    let known = visit.sessionLinkIDsByStableID[stableID, default: []]
     guard !ids.allSatisfy({ known.contains($0) && configuration.sessionLinks[$0] != nil }) else { return }
-    sessionLinkIDsByStableID[stableID] = known.union(ids)
+    visit.sessionLinkIDsByStableID[stableID] = known.union(ids)
     send(.sessionLinksAppeared(ids))
   }
 }

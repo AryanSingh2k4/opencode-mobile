@@ -50,6 +50,37 @@ struct ServerSwitchingTests {
     // Nothing better than the address in use: shortened like the Settings card always did.
     #expect(OpenCodeServer(url: "http://192.168.1.20:4096", username: "opencode", password: "").displayName == "192.168.1.20:4096")
     #expect(OpenCodeServer(url: "https://devbox.example.com", username: "opencode", password: "").displayName == "devbox")
+
+    // Ephemeral OpenTunnel hosts prefer readable alternates (.exe.xyz, custom domains)
+    // and fall back to "OpenCode Server" instead of exposing a random hex subdomain.
+    let tunnelOnly = OpenCodeServer(
+      url: "https://18272ed1b352d8aa.opentunnel.xyz", username: "opencode", password: ""
+    )
+    #expect(tunnelOnly.defaultName == "OpenCode Server")
+    #expect(tunnelOnly.friendlyName == "OpenCode Server")
+    #expect(OpenCodeServer.machineName("3383b70c52f321fe.r7anizd3zqwm.opentunnel.xyz:443") == "OpenCode Server")
+    #expect(OpenCodeServer.friendlyName(host: "https://18272ed1b352d8aa.opentunnel.xyz") == "OpenCode Server")
+
+    let tunnelWithIP = OpenCodeServer(
+      url: "https://18272ed1b352d8aa.opentunnel.xyz", username: "opencode", password: "",
+      alternateURLs: ["http://192.168.1.20:4096"]
+    )
+    #expect(tunnelWithIP.defaultName == "OpenCode Server")
+    #expect(tunnelWithIP.friendlyName == "OpenCode Server")
+
+    let tunnelWithExe = OpenCodeServer(
+      url: "https://18272ed1b352d8aa.opentunnel.xyz", username: "opencode", password: "",
+      alternateURLs: ["https://olive-box.exe.xyz"]
+    )
+    #expect(tunnelWithExe.defaultName == "olive-box")
+    #expect(tunnelWithExe.friendlyName == "Olive Box")
+
+    let tunnelWithCustom = OpenCodeServer(
+      url: "https://18272ed1b352d8aa.opentunnel.xyz", username: "opencode", password: "",
+      alternateURLs: ["https://devbox.example.com"]
+    )
+    #expect(tunnelWithCustom.defaultName == "devbox")
+    #expect(tunnelWithCustom.friendlyName == "Devbox")
   }
 
   @Test
@@ -75,6 +106,34 @@ struct ServerSwitchingTests {
     #expect(roundTrip == named)
     // Neither changes which saved entry this is.
     #expect(named.persistenceID == server.persistenceID)
+  }
+
+  @Test
+  func persistenceIDFollowsEditsAndIsNeverSaved() throws {
+    var server = OpenCodeServer(url: "http://b.example", username: "opencode", password: "")
+    #expect(server.candidateURLs == ["http://b.example"])
+    #expect(server.persistenceID == "opencode|http://b.example")
+
+    server.url = "http://c.example"
+    #expect(server.persistenceID == "opencode|http://c.example")
+    server.username = "admin"
+    #expect(server.persistenceID == "admin|http://c.example")
+    server.alternateURLs.append("http://a.example")
+    server.alternateURLs.append("http://c.example")
+    #expect(server.candidateURLs == ["http://c.example", "http://a.example"])
+    #expect(server.persistenceID == "admin|http://a.example|http://c.example")
+
+    let made = OpenCodeServer(url: "http://c.example", username: "admin", password: "", alternateURLs: server.alternateURLs)
+    #expect(server == made)
+
+    let data = try JSONEncoder().encode(server)
+    let saved = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(Set(saved.keys) == ["url", "username", "password", "alternateURLs", "headers"])
+    var decoded = try JSONDecoder().decode(OpenCodeServer.self, from: data)
+    #expect(decoded == server)
+    #expect(decoded.persistenceID == server.persistenceID)
+    decoded.alternateURLs.removeAll()
+    #expect(decoded.persistenceID == "admin|http://c.example")
   }
 
   @Test
@@ -339,7 +398,7 @@ struct ServerSwitchingTests {
   }
 
   @Test
-  func addingFromTheDrawerOpensTheFormOrScannerOverHome() async {
+  func addingFromTheDrawerOpensTheResonanceFlowOrScannerOverHome() async {
     let laptop = OpenCodeServer(url: "http://192.168.1.20:4096", username: "opencode", password: "a")
     var state = AppFeature.State()
     state.connection = .connected
@@ -355,10 +414,11 @@ struct ServerSwitchingTests {
       $0.isScanningPairingCode = false
     }
     await store.send(.home(.addServerRequested)) {
-      $0.isEditingServer = true
-      $0.serverURL = ""
-      $0.password = ""
+      $0.resonance.isPresented = true
+      $0.resonancePreviousHome = $0.home
     }
+    #expect(store.state.showsResonance)
+    #expect(store.state.resonanceScreen.canDismiss)
     #expect(store.state.connection == .connected)
     #expect(store.state.home != nil)
   }

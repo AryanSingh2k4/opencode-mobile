@@ -35,16 +35,23 @@ sealed interface DeliveryOutcome {
         val sessionID: String,
         val created: OpenCodeSession?,
         val appliedModel: OpenCodeModelRef? = null,
-        val appliedAgent: String? = null,
+        override val appliedAgent: String? = null,
     ) : DeliveryOutcome
 
-    data class Failed(val sessionID: String?, val created: OpenCodeSession?, val error: OpenCodeClientError) : DeliveryOutcome
+    data class Failed(
+        val sessionID: String?,
+        val created: OpenCodeSession?,
+        val error: OpenCodeClientError,
+        override val appliedAgent: String? = null,
+    ) : DeliveryOutcome
 
     /**
      * Stopped for what the reader asked: deleted (never posted, or taken back once admitted)
      * or held by Stop before it was posted.
      */
-    data class Withdrawn(val sessionID: String?, val created: OpenCodeSession?) : DeliveryOutcome
+    data class Withdrawn(val sessionID: String?, val created: OpenCodeSession?, override val appliedAgent: String? = null) : DeliveryOutcome
+
+    val appliedAgent: String?
 
     val createdSession: OpenCodeSession?
         get() = when (this) {
@@ -58,8 +65,8 @@ sealed interface DeliveryOutcome {
  * Sends from this phone waiting for the server, in the order they were made. Each session (or
  * draft) is one lane that delivers one message at a time, so the server admits them in order. It
  * lives for the app's lifetime in its own scope, so leaving a session or the app doesn't stop a
- * lane. A send that fails for good, or that Stop holds back, holds the sends behind it until it's
- * retried or deleted. The retry loop itself is the session's delivery job; this class only orders,
+ * lane. A send that fails for good, or that Stop holds back, is held as a failed send without
+ * blocking the sends after it; Retry moves it to the end of its lane. The retry loop itself is the session's delivery job; this class only orders,
  * holds and reports.
  */
 class PromptOutbox(
@@ -96,6 +103,9 @@ class PromptOutbox(
 
         /** The send ended (or was held) without moving the work it claimed. */
         data class BackgroundUnused(val key: String) : Status
+
+        /** The send switched the session's agent before it was withdrawn or stopped. */
+        data class AgentApplied(val sessionID: String, val agent: String) : Status
     }
 
     /** What a delivery job does next, from what the reader has asked. */
@@ -140,6 +150,7 @@ class PromptOutbox(
         val created: (OpenCodeSession) -> Unit,
         /** Claims the blocking foreground work key to background ahead of a steer, once. */
         val takeBackgroundKey: () -> String? = { null },
+        val agentApplied: (sessionID: String, agent: String) -> Unit = { _, _ -> },
         val networkOperation: NetworkRetry.ManualOperation = NetworkRetry.ManualOperation(),
     )
 
@@ -161,6 +172,7 @@ class PromptOutbox(
         val stopped: Boolean = false,
         val postedDelivery: OpenCodeDelivery? = null,
         val backgroundKey: String? = null,
+        val agentApplied: Status.AgentApplied? = null,
         val sleeper: Deferred<Boolean>? = null,
         /** A retry replaces the item; a job still running for the one it replaced stops at its next step and its outcome is ignored. */
         val generation: Int,
@@ -278,8 +290,8 @@ class PromptOutbox(
     }
 
     /**
-     * Adds a send to the end of its lane, or, for a held send being retried, puts it back in
-     * its own place. Call it in the order the sends were made. The flow reports the send
+     * Adds a send to the end of its lane, or, for a held send being retried, moves it to the
+     * end of its lane under its original ID. Call it in the order the sends were made. The flow reports the send
      * until it settles.
      */
     fun enqueue(
@@ -298,22 +310,21 @@ class PromptOutbox(
             storage.generation += 1
             val explicitSessionID = (lane as? Lane.Session)?.id
             val explicitDraftID = (lane as? Lane.Draft)?.id
-            val key: String
+            var key = resolve(lane, serverKey)
+            var retry: NetworkRetry.ManualOperation? = null
             val located = locate(id)
             if (located != null) {
-                key = located.first
-                val index = located.second
-                val laneState = storage.lanes.getValue(key)
-                if (laneState.items[index].phase == Phase.Held) {
-                    val operation = laneState.items[index].networkOperation
-                    operation.retried()
-                    laneState.items[index] = Item(
-                        pending = pending, job = job, phase = Phase.Waiting,
-                        backgroundKey = backgroundKey, generation = storage.generation, networkOperation = operation,
-                    )
+                val (oldKey, index) = located
+                val items = storage.lanes.getValue(oldKey).items
+                if (items[index].phase == Phase.Held) {
+                    retry = items.removeAt(index).networkOperation
+                    retry.retried()
+                    if (oldKey != key) prune(oldKey)
+                } else {
+                    key = oldKey
                 }
-            } else {
-                key = resolve(lane, serverKey)
+            }
+            if (located == null || retry != null) {
                 if (storage.lanes[key] == null) {
                     // A draft lane creates its session under this ID; one the share sheet may
                     // already have made (`newSessionID`) is found, not made twice.
@@ -327,8 +338,10 @@ class PromptOutbox(
                     if (lane is Lane.Draft) state.isDraft = true
                     storage.lanes[key] = state
                 }
-                storage.lanes[key]?.items?.add(
-                    Item(pending = pending, job = job, phase = Phase.Waiting, backgroundKey = backgroundKey, generation = storage.generation),
+                storage.lanes.getValue(key).items += Item(
+                    pending = pending, job = job, phase = Phase.Waiting,
+                    backgroundKey = backgroundKey, generation = storage.generation,
+                    networkOperation = retry ?: NetworkRetry.ManualOperation(),
                 )
             }
             val state = storage.lanes[key]
@@ -378,15 +391,9 @@ class PromptOutbox(
         storage.lanes[key]?.items?.get(index)?.phase == Phase.Retrying
     }
 
-    data class Entry(
-        val pending: PendingPrompt,
-        /** Waits behind a send that failed or was stopped. */
-        val isBlocked: Boolean,
-    )
-
     data class Contents(
         /** Still on their way, in order, without any held ([UndeliveredPrompts] keeps those as failed sends) or deleted. */
-        val unsent: List<Entry> = emptyList(),
+        val unsent: List<PendingPrompt> = emptyList(),
         /** Admitted in the last couple of minutes, oldest first: a screen that opens before the transcript has them still shows them. */
         val admitted: List<PendingPrompt> = emptyList(),
     )
@@ -406,15 +413,10 @@ class PromptOutbox(
     fun contents(serverKey: String, lane: Lane): Contents = synchronized(lock) {
         expireAdmitted()
         val laneState = storage.lanes[resolve(lane, serverKey)] ?: return Contents()
-        val unsent = mutableListOf<Entry>()
-        var blocked = false
+        val unsent = mutableListOf<PendingPrompt>()
         for (item in laneState.items) {
-            if (item.phase == Phase.Held) {
-                blocked = true
-                continue
-            }
-            if (item.cancelled) continue
-            unsent += Entry(item.pending, blocked)
+            if (item.phase == Phase.Held || item.cancelled) continue
+            unsent += item.pending
         }
         val admitted = if (lane is Lane.Session) {
             laneState.admitted.filter { it.sessionID == lane.id }.map { it.pending }
@@ -463,11 +465,6 @@ class PromptOutbox(
         synchronized(lock) {
             for (lane in storage.lanes.values) lane.admitted = lane.admitted.filterNot { it.pending.messageID == messageID }
         }
-    }
-
-    /** A send failed or was stopped in this lane, so later sends wait. */
-    fun isHeld(lane: Lane, serverKey: String): Boolean = synchronized(lock) {
-        storage.lanes[resolve(lane, serverKey)]?.items?.any { it.phase == Phase.Held } == true
     }
 
     /**
@@ -542,7 +539,7 @@ class PromptOutbox(
      */
     fun stop(lane: Lane, serverKey: String): List<PendingPrompt> {
         val stopped = mutableListOf<PendingPrompt>()
-        val observers = mutableListOf<Pair<Channel<Status>, String?>>()
+        val observers = mutableListOf<Pair<Channel<Status>, Item>>()
         synchronized(lock) {
             val state = storage.lanes[resolve(lane, serverKey)] ?: return@synchronized
             for (index in state.items.indices) {
@@ -553,18 +550,19 @@ class PromptOutbox(
                     Phase.Waiting, Phase.Retrying -> {
                         // A job waiting to retry wakes, sees it held, and stops.
                         item.sleeper?.cancel()
-                        val unused = item.backgroundKey
-                        item = item.copy(sleeper = null, phase = Phase.Held, backgroundKey = null)
+                        val held = item
+                        item = item.copy(sleeper = null, phase = Phase.Held, backgroundKey = null, agentApplied = null)
                         stopped += item.pending
-                        storage.observers.remove(item.pending.messageID)?.values?.forEach { observers += it to unused }
+                        storage.observers.remove(item.pending.messageID)?.values?.forEach { observers += it to held }
                     }
                     Phase.Posting, Phase.Held -> Unit
                 }
                 state.items[index] = item
             }
         }
-        for ((observer, unused) in observers) {
-            unused?.let { observer.trySend(Status.BackgroundUnused(it)) }
+        for ((observer, item) in observers) {
+            item.backgroundKey?.let { observer.trySend(Status.BackgroundUnused(it)) }
+            item.agentApplied?.let { observer.trySend(it) }
             observer.trySend(Status.Stopped)
             observer.close()
         }
@@ -596,7 +594,7 @@ class PromptOutbox(
         return decision
     }
 
-    /** Failed sends the server turns out to have after all no longer hold their lanes. */
+    /** Failed sends the server turns out to have after all leave the outbox. */
     fun settle(messageIDs: Set<String>) {
         if (messageIDs.isEmpty()) return
         val (held, persistence) = synchronized(lock) {
@@ -628,6 +626,7 @@ class PromptOutbox(
                     report = { status -> report(status, id) },
                     created = { session -> created(session, key) },
                     takeBackgroundKey = { takeBackgroundKey(id, generation) },
+                    agentApplied = { sessionID, agent -> noteAgentApplied(id, generation, Status.AgentApplied(sessionID, agent)) },
                     networkOperation = item.networkOperation,
                 )
                 val outcome = item.job.deliver(handle)
@@ -642,6 +641,7 @@ class PromptOutbox(
         var observers: List<Channel<Status>> = emptyList()
         var status: Status? = null
         var unused: String? = null
+        var withdrawnAgent: Status.AgentApplied? = null
         var settledPersistence: ComposerPersistence? = null
         var heldSnapshot: PersistedSnapshot? = null
         synchronized(lock) {
@@ -650,7 +650,7 @@ class PromptOutbox(
             if (index < 0 || lane.items[index].generation != generation) return@synchronized
             val item = lane.items[index]
             // A claim the job never took: a held send claims afresh on Retry.
-            lane.items[index] = item.copy(backgroundKey = null)
+            lane.items[index] = item.copy(backgroundKey = null, agentApplied = null)
             val created = outcome.createdSession
             if (lane.isDraft && created != null && lane.createdSession == null) {
                 lane.createdSession = created
@@ -681,10 +681,11 @@ class PromptOutbox(
                 is DeliveryOutcome.Failed -> if (item.cancelled) {
                     lane.items.removeAt(index)
                     status = Status.Withdrawn
+                    withdrawnAgent = agentApplied(outcome.sessionID, outcome.appliedAgent)
                     settledPersistence = storage.persistence
                 } else {
                     lane.items[index] = lane.items[index].copy(phase = Phase.Held, sleeper = null)
-                    status = Status.Settled(DeliveryOutcome.Failed(outcome.sessionID, announce, outcome.error), item.pending)
+                    status = Status.Settled(outcome.copy(created = announce), item.pending)
                     heldSnapshot = persistedSnapshot(
                         state = lane,
                         sessionID = outcome.sessionID,
@@ -696,6 +697,7 @@ class PromptOutbox(
                 is DeliveryOutcome.Withdrawn -> {
                     lane.items.removeAt(index)
                     status = Status.Withdrawn
+                    withdrawnAgent = agentApplied(outcome.sessionID, outcome.appliedAgent)
                     settledPersistence = storage.persistence
                 }
             }
@@ -707,9 +709,19 @@ class PromptOutbox(
         val settled = status ?: return
         for (observer in observers) {
             unused?.let { observer.trySend(Status.BackgroundUnused(it)) }
+            withdrawnAgent?.let { observer.trySend(it) }
             observer.trySend(settled)
             observer.close()
         }
+    }
+
+    private fun agentApplied(sessionID: String?, agent: String?): Status.AgentApplied? =
+        if (sessionID != null && agent != null) Status.AgentApplied(sessionID, agent) else null
+
+    private fun noteAgentApplied(messageID: String, generation: Int, applied: Status.AgentApplied) = synchronized(lock) {
+        val (key, index) = locate(messageID) ?: return@synchronized
+        val lane = storage.lanes[key] ?: return@synchronized
+        if (lane.items[index].generation == generation) lane.items[index] = lane.items[index].copy(agentApplied = applied)
     }
 
     /** A draft's session exists as soon as it's created, before its first send is admitted. */
@@ -729,17 +741,18 @@ class PromptOutbox(
         info?.let { (persistence, serverKey, draftID) -> persistence.noteDraftSessionCreated(serverKey, draftID, session) }
     }
 
-    /** The lane's first send, if it's waiting (with the lane's created session ID and new session ID); otherwise the worker stops. */
+    /** The lane's first waiting send, skipping held ones (with the lane's created session ID and new session ID); otherwise the worker stops. */
     private fun next(key: String): Pair<Item, Pair<String?, String>>? = synchronized(lock) {
         val lane = storage.lanes[key]
-        val head = lane?.items?.firstOrNull()
-        if (lane == null || head == null || head.phase != Phase.Waiting) {
+        val index = lane?.items?.indexOfFirst { it.phase == Phase.Waiting } ?: -1
+        if (lane == null || index < 0) {
             lane?.isWorking = false
             prune(key)
             return null
         }
-        lane.items[0] = head.copy(phase = Phase.Posting)
-        head to (lane.createdSessionID to lane.newSessionID)
+        val item = lane.items[index]
+        lane.items[index] = item.copy(phase = Phase.Posting)
+        item to (lane.createdSessionID to lane.newSessionID)
     }
 
     private fun pending(messageID: String): PendingPrompt? = synchronized(lock) {
@@ -861,10 +874,10 @@ class PromptOutbox(
         )
     }
 
-    /** Marks the lane as worked on if its first send is ready and no worker runs; the caller then starts one. */
+    /** Marks the lane as worked on if any send is waiting and no worker runs; the caller then starts one. */
     private fun claimWorker(key: String): String? {
         val lane = storage.lanes[key] ?: return null
-        if (lane.isWorking || lane.items.firstOrNull()?.phase != Phase.Waiting) return null
+        if (lane.isWorking || lane.items.none { it.phase == Phase.Waiting }) return null
         lane.isWorking = true
         return key
     }

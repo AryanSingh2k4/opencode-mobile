@@ -174,11 +174,38 @@ class DrawerSessionPagesReviewTests {
         }
         val selection = DrawerSelection()
         selection.toggle(found.id)
-        val (_, overflow) = selectionActions(view, selection, pins = true)
+        val (_, overflow) = selectionActions(view, selection)
         overflow.first { it.title == "Unhide" }.action()
         assertEquals(listOf<Action>(Action.ToggleHidden(found.id)), sent)
         store.send(Action.ToggleHidden(found.id))
         assertFalse(store.state.isHidden(found.id))
+    }
+
+    @Test
+    fun theSelectionOffersUnhideOnlyWhenEveryChosenSessionIsHidden() = homeTest { h ->
+        val found = session("old", "Alpha", updated = 2)
+        val initial = h.state(listOf(session("new", "Alpha new", updated = 30)))
+        val searched = initial.copy(
+            search = "Alpha",
+            sessionPages = initial.sessionPages.copy(search = SessionSearch("Alpha", results = listOf(found))),
+            hiddenSessionKeys = setOf(initial.sessionKey(found.id)),
+        )
+        val store = h.store(searched)
+        val view = object : StoreOf<HomeFeature.State, Action> {
+            override val state: HomeFeature.State get() = store.state
+            override val states = flowOf(store.state)
+            override fun send(action: Action) {}
+        }
+        val selection = DrawerSelection()
+        selection.toggle("new")
+        val visibleTitles = selectionActions(view, selection).second.map { it.title }
+        assertFalse(visibleTitles.contains("Hide"))
+        assertFalse(visibleTitles.contains("Unhide"))
+        assertTrue(visibleTitles.contains("Mute"))
+        selection.toggle(found.id)
+        assertFalse(selectionActions(view, selection).second.any { it.title == "Unhide" })
+        selection.toggle("new")
+        assertTrue(selectionActions(view, selection).second.any { it.title == "Unhide" })
     }
 
     @Test

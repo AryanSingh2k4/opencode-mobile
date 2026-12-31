@@ -27,7 +27,9 @@ extension SessionView {
           #endif
 
           HStack(alignment: .center, spacing: ComposerTunables.leadingSpacing.value) {
-            ComposerAgentChip(store: store, isFolded: foldsComposerControls)
+            if store.agentSelection.isEnabled {
+              ComposerAgentChip(store: store, isFolded: foldsComposerControls)
+            }
             OnePickerChip(
               store: store,
               controller: onePicker,
@@ -44,6 +46,8 @@ extension SessionView {
             .composerHidden(foldsComposerControls)
             .composerFocusProbe(.model)
           }
+          // The model chip moves over as the agent's name rolls, not before.
+          .animation(Motion.layout.animation(reduceMotion: reducedMotion), value: store.currentAgentName)
           .modifier(ComposerKeyboardReveal(recording: recording, fading: fading))
           Spacer(minLength: 0)
       }
@@ -99,11 +103,11 @@ extension SessionView {
   /// dictating, + comes back as the recording's ×, as in the composer.
   func answerLeadingControls(_ bar: RequestBar, recording: Bool, fading: Animation) -> some View {
     let xFade = recording
-      ? Motion.fadeStandard.easeOut(
+      ? Motion.swapInDuration.easeOut(
         delay: reducedMotion ? 0 : Motion.contentDelay.value,
         reduceMotion: reducedMotion
       )
-      : Motion.fadeFast.easeOut(reduceMotion: reducedMotion)
+      : Motion.swapOutDuration.easeOut(reduceMotion: reducedMotion)
     return ZStack {
       attachmentButton
         // Hidden until a recording starts: then it fades in as the ×. The
@@ -149,6 +153,8 @@ extension SessionView {
       switch bar {
       case let .decline(verb):
         Button {
+          (scrollEdgeBridge.sendTransition.input as? ImagePasteTextView)?
+            .finishInputSessionForProgrammaticSend(keepingFocus: false)
           messageFieldFocused = false
           store.send(.sendTapped, animation: requestMotion)
         } label: {
@@ -179,6 +185,8 @@ extension SessionView {
         // Settled on the server already: nothing more can send (× clears it).
         let settled = store.dockRequestID.flatMap { store.requestDock.requestFailures[$0] }?.isSettled == true
         Button {
+          (scrollEdgeBridge.sendTransition.input as? ImagePasteTextView)?
+            .finishInputSessionForProgrammaticSend(keepingFocus: !bar.isLast)
           if bar.isLast { messageFieldFocused = false }
           store.send(.sendTapped, animation: requestMotion)
         } label: {
@@ -209,7 +217,7 @@ extension SessionView {
     messageFieldFocused = false
     // Closing the + menu mustn't bring the keyboard back.
     attachmentMenuRestoresFocus = false
-    showsBackgroundWork = false
+    openCapsule = nil
     if attachmentMenu != .closed {
       withAnimation(AttachmentMenuMotion.close(reduceMotion: reducedMotion)) { attachmentMenu = .closed }
     }
@@ -292,6 +300,7 @@ extension SessionView {
   private func holdToDictateButton(@ViewBuilder label: () -> some View) -> some View {
     HoldToDictateButton(
       isEnabled: store.dictationHold?.isLocked != true,
+      onTouchDown: { DictationLatency.touchDown(uptime: $0) },
       onBegan: { beginDictationHold() },
       onDrag: { dictationDrag = $0 },
       onArmed: { store.send(.micPressArmed($0)) },
@@ -409,7 +418,7 @@ extension SessionView {
 
       Button {
         messageFieldFocused = true
-        store.send(.dictationSendTapped)
+        sendDictation(.steer)
       } label: {
         ComposerControlLabel(
           systemImage: "arrow.up",
@@ -441,7 +450,7 @@ extension SessionView {
     .buttonStyle(.plain)
     .passesDragsToTranscript(scrollEdgeBridge)
     .animation(reducedMotion ? BackgroundWorkMotion.fade : BackgroundWorkMotion.resize, value: count)
-    .coveredByBackgroundWork()
+    .coveredByCapsulePanel()
     .matchedTransitionSource(id: "queued-messages", in: queuedMessagesZoom)
     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scrollEdgeBridge.queuedPillFrame = $0 }
     .onDisappear { scrollEdgeBridge.queuedPillFrame = nil }

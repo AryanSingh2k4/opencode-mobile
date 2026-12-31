@@ -107,10 +107,6 @@ extension SessionFeature {
     state.items.append(.info(id: "info-\(uuid())", text: text))
   }
 
-  /// How long a shell must block the run before the manual move is offered
-  /// (the TUI's `BACKGROUND_TOOL_HINT_DELAY`).
-  static let backgroundHintDelay: TimeInterval = 3
-
   /// The browser, links, background work, and family updates.
   func reduceBrowserAndBackgroundWork(_ state: inout State, _ action: Action, _ passes: inout Bool) -> Effect<Action> {
     switch action {
@@ -203,26 +199,6 @@ extension SessionFeature {
     case .shellOutput, .browser:
       return .none
 
-    case let .backgroundHintElapsed(key):
-      guard state.foregroundWork?.key == key else { return .none }
-      state.movableWorkKey = key
-      return .none
-
-    case .moveToBackgroundTapped:
-      guard let session = state.session, state.showsMoveToBackground, let key = state.movableWorkKey else { return .none }
-      state.movedWorkKeys.insert(key)
-      haptics.play(.tap)
-      let server = state.server
-      return .run { send in
-        do throws(OpenCodeClientError) {
-          try await openCodeClient.moveToBackground(server, session.id)
-          await send(.moveToBackgroundFinished(sessionID: session.id, key: key, nil))
-        } catch {
-          await send(.moveToBackgroundFinished(sessionID: session.id, key: key, error))
-        }
-      }
-      .cancellable(id: CancelID.moveToBackground, cancelInFlight: true)
-
     case let .autoBackgroundClaimLapsed(messageID, requestEpoch):
       // Never a retry's fresh claim.
       // A delivery can settle the send (clearing its state) before the
@@ -231,14 +207,11 @@ extension SessionFeature {
       releaseAutoBackgroundClaim(messageID, in: &state)
       return .none
 
-    case let .moveToBackgroundFinished(sessionID, key, error, isAutomatic):
+    case let .moveToBackgroundFinished(sessionID, key, error):
       guard state.session?.id == sessionID else { return .none }
       state.autoBackgroundClaims = state.autoBackgroundClaims.filter { $0.value != key }
-      if let error {
+      if error != nil {
         state.movedWorkKeys.remove(key)
-        guard !isAutomatic else { return .none }
-        haptics.play(.error)
-        appendInfo(&state, "Couldn’t move to background: \(error.message)")
         return .none
       }
       // Moved even if its send let the claim go meanwhile.
@@ -247,12 +220,14 @@ extension SessionFeature {
       return .merge(refreshShells(&state), refreshJobs(&state))
 
     case let .familyResponse(.success(family)):
-      let queued = state.familyRead.finish()
       // A previous session's response, still in flight when a live call
-      // or recording carried this screen to another session.
+      // or recording carried this screen to another session. Drop it before
+      // finishing `familyRead` so it cannot clear the new screen's bookkeeping
+      // (`requestSessionFamily` always includes the root session first).
       if let rootID = state.familyRootID, !family.sessions.contains(where: { $0.id == rootID }) {
-        return queued ? refreshFamily(&state) : .none
+        return .none
       }
+      let queued = state.familyRead.finish()
       // A read queued behind this one may find more: only the last answer
       // makes the family fresh, so leaving and coming back still reads it.
       let applied = applyFamily(&state, family, isLatest: !queued)
@@ -267,7 +242,9 @@ extension SessionFeature {
 
     case let .sessionSnapshotUpdated(session):
       guard let selected = state.session, selected.id == session.id else { return .none }
-      state.updateObservedSession(session)
+      let (observed, needsRead) = state.adoptSnapshotAgent(session)
+      state.updateObservedSession(observed)
+      if needsRead { return .send(.refreshRequested(.invalidation)) }
       // Home's list snapshot is metadata only. The event/reconnect/resume
       // that caused it already routes through the single content owner.
       return state.streamIsHealthy ? .none : .send(.refreshRequested(.snapshot))
@@ -306,24 +283,6 @@ extension SessionFeature {
     }
   }
 
-  /// Initial cached work does not trigger onChange; activation arms its hint
-  /// too, using the server's start time rather than restarting three seconds.
-  func scheduleBackgroundHint(_ state: inout State) -> Effect<Action> {
-    guard state.offersManualMoveToBackground, let work = state.foregroundWork else {
-      state.movableWorkKey = nil
-      return .cancel(id: CancelID.backgroundHint)
-    }
-    guard state.movableWorkKey != work.key else { return .none }
-    state.movableWorkKey = nil
-    let elapsed = work.startedAt.map { date.now.timeIntervalSince($0) } ?? 0
-    let delay = min(Self.backgroundHintDelay, max(0, Self.backgroundHintDelay - elapsed))
-    return .run { send in
-      try await clock.sleep(for: .milliseconds(Int(delay * 1_000)))
-      await send(.backgroundHintElapsed(work.key))
-    }
-    .cancellable(id: CancelID.backgroundHint, cancelInFlight: true)
-  }
-
   /// Re-reads the open session's subagent family and running shells on resume
   /// and (when visible with active or background work) watchdog reconciliation,
   /// bounded to the open session, so subagents, shells, or external active runs
@@ -341,6 +300,28 @@ extension SessionFeature {
     }
   }
 
+  /// The visit's first family, shell and job reads, once: they start with
+  /// navigation (`task`), as the transcript's read does, never with the
+  /// list's first frame. That frame can come long after (an uncached
+  /// transcript still on its way, a layout pass the list reports late), and
+  /// a session whose subagents or scripts run must not look idle until then.
+  /// Leaving cancels them (`leaveScreen`), and the return starts them again.
+  /// A family read fresh from the last visit stands; pending work still
+  /// polls from the first frame.
+  func readBackgroundWorkOnOpen(_ state: inout State) -> Effect<Action> {
+    guard state.session != nil, state.openWorkRead.start() else { return .none }
+    return .merge(
+      familyIsFresh(state) ? .none : refreshFamily(&state),
+      refreshShells(&state),
+      refreshJobs(&state)
+    )
+  }
+
+  /// Read moments ago (the last visit's, restored with its snapshot).
+  func familyIsFresh(_ state: State) -> Bool {
+    state.familyReadAt.map { date.now.timeIntervalSince($0) < 5 } == true
+  }
+
   /// A family read's answer for this screen's family. `isLatest`: no read is
   /// queued behind it, so the family counts as fresh from now.
   private func applyFamily(_ state: inout State, _ family: OpenCodeSessionFamily, isLatest: Bool) -> Effect<Action> {
@@ -356,7 +337,7 @@ extension SessionFeature {
     }
     if let current = state.session,
        let index = state.familySessions.firstIndex(where: { $0.id == current.id }),
-       state.familySessions[index].updatedAt <= current.updatedAt {
+       !(current.updatedAt < state.familySessions[index].updatedAt) {
       state.familySessions[index].revertMessageID = current.revertMessageID
     }
     let familyIDsChanged = state.familySessions.map(\.id) != previousFamilyIDs
@@ -395,8 +376,11 @@ extension SessionFeature {
     let server = state.server
     return .run { send in
       do throws(OpenCodeClientError) {
-        await send(.familyResponse(.success(try await openCodeClient.sessionFamily(server, root))))
+        let family = try await openCodeClient.sessionFamily(server, root)
+        guard !Task.isCancelled else { return }
+        await send(.familyResponse(.success(family)))
       } catch {
+        guard !Task.isCancelled else { return }
         await send(.familyResponse(.failure(error)))
       }
     }
@@ -412,8 +396,10 @@ extension SessionFeature {
     return .run { send in
       do throws(OpenCodeClientError) {
         let shells = try await openCodeClient.runningShells(server, session.directory)
+        guard !Task.isCancelled else { return }
         await send(.shellsResponse(sessionID: session.id, .success(shells)))
       } catch {
+        guard !Task.isCancelled else { return }
         await send(.shellsResponse(sessionID: session.id, .failure(error)))
       }
     }
@@ -422,21 +408,24 @@ extension SessionFeature {
 
   /// Lists the running jobs in the open session's tree: on open, a new
   /// stream, a return to the foreground and a move to the background, never
-  /// on a timer. `jobUpdated` keeps them between reads.
+  /// on a timer. `jobUpdated` keeps them between reads. The goal is read with them.
   func refreshJobs(_ state: inout State) -> Effect<Action> {
     guard let session = state.session else { return .none }
     // The new read postdates every update seen so far.
     if !state.jobChangesDuringRefresh.isEmpty { state.jobChangesDuringRefresh = [:] }
     let server = state.server
-    return .run { send in
+    let jobs: Effect<Action> = .run { send in
       do throws(OpenCodeClientError) {
         let jobs = try await openCodeClient.runningJobs(server, session.id)
+        guard !Task.isCancelled else { return }
         await send(.jobsResponse(sessionID: session.id, .success(jobs)))
       } catch {
+        guard !Task.isCancelled else { return }
         await send(.jobsResponse(sessionID: session.id, .failure(error)))
       }
     }
     .cancellable(id: CancelID.jobs, cancelInFlight: true)
+    return .merge(jobs, readGoal(state))
   }
 }
 
@@ -493,6 +482,26 @@ nonisolated struct CoalescedRead: Equatable, Sendable {
     isInFlight = false
     isQueued = false
   }
+
+  static func == (lhs: Self, rhs: Self) -> Bool { true }
+}
+
+/// Reads a visit starts once, however many of its moments ask (`task`, the
+/// return before the first frame, that frame): asking again starts nothing
+/// until leaving cancels them. Effect bookkeeping like `CoalescedRead`, so
+/// it's never compared: tests assert the reads themselves.
+nonisolated struct VisitRead: Equatable, Sendable {
+  private(set) var isStarted = false
+
+  /// Whether to start the reads now.
+  mutating func start() -> Bool {
+    guard !isStarted else { return false }
+    isStarted = true
+    return true
+  }
+
+  /// The reads were cancelled before they answered: the next ask starts them.
+  mutating func cancel() { isStarted = false }
 
   static func == (lhs: Self, rhs: Self) -> Bool { true }
 }

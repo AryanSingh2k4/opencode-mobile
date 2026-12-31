@@ -31,7 +31,7 @@ struct FirstSendSurvivesNavigationTests {
         throw OpenCodeClientError(message: "Missing", statusCode: 404)
       }
       $0.openCodeClient.sendPrompt = sendPrompt
-      $0.openCodeClient.waitForIdle = { _, _ in try? await Task.sleep(for: .seconds(3600)) }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.neverIdle
       $0.openCodeClient.getSession = { _, id in
         OpenCodeSession(id: id, title: "", projectID: projectID, directory: "/tmp/experiments", updatedAt: .distantPast)
       }
@@ -109,7 +109,7 @@ struct FirstSendSurvivesNavigationTests {
       await store.send(.sessionDetail(.presented(.task)))
     }
     #expect(store.state.sessionDetail?.failedSends.map(\.pending.text) == ["Keep this draft"])
-    #expect(store.state.sessionDetail?.items.contains { if case .userText(_, "Keep this draft", _) = $0 { true } else { false } } == true)
+    #expect(store.state.sessionDetail?.items.contains { if case .userText(_, "Keep this draft", _, _) = $0 { true } else { false } } == true)
     await store.skipInFlightEffects()
   }
 }

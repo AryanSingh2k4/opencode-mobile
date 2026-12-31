@@ -1,3 +1,4 @@
+#if !APP_STORE
 import Dependencies
 import Foundation
 import UIKit
@@ -49,21 +50,11 @@ nonisolated struct TuningLink: Equatable, Sendable {
   /// Only a Mac on the tailnet, the local network, or this device: a link
   /// can't point the phone at a server on the internet.
   static func isPrivate(_ host: String) -> Bool {
-    let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    guard let address = HostAddress(host: host) else { return false }
+    if address.route != .internet { return true }
+    let normalized = address.host
     // A single label is a LAN name, never an IPv6 literal or a number (134744072 is 8.8.8.8).
-    let isSingleLabel = !host.contains(".") && !host.contains(":") && !host.allSatisfy(\.isNumber)
-    if host == "localhost" || host == "::1" || host.hasSuffix(".ts.net") || host.hasSuffix(".local") || isSingleLabel {
-      return !host.isEmpty
-    }
-    let parts = host.split(separator: ".").compactMap { Int($0) }
-    guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else { return false }
-    switch (parts[0], parts[1]) {
-    case (127, _), (10, _), (192, 168): return true
-    case (172, 16...31): return true
-    case (100, 64...127): return true  // Tailscale's CGNAT range
-    case (169, 254): return true
-    default: return false
-    }
+    return address.kind == .name && !normalized.contains(".") && !normalized.contains(":") && !normalized.allSatisfy(\.isNumber)
   }
 
   /// The host the phone talks to, for the panel.
@@ -413,10 +404,6 @@ nonisolated struct TuningRemoteClient: Sendable {
 }
 
 nonisolated extension TuningRemoteClient: DependencyKey {
-#if APP_STORE
-  // The App Store build never pairs with a Mac: no tuning socket.
-  static let liveValue = testValue
-#else
   static let liveValue = TuningRemoteClient(
     open: { url in
       // An address that can't be reached fails fast, so the next is tried.
@@ -473,7 +460,6 @@ nonisolated extension TuningRemoteClient: DependencyKey {
       await MainActor.run { UIPasteboard.general.string = text }
     }
   )
-#endif
 
   static let testValue = TuningRemoteClient(
     open: { _ in throw CancellationError() },
@@ -488,3 +474,4 @@ nonisolated extension DependencyValues {
     set { self[TuningRemoteClient.self] = newValue }
   }
 }
+#endif

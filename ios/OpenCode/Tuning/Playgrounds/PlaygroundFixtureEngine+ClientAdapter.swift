@@ -1,3 +1,4 @@
+#if !APP_STORE
 import ComposableArchitecture
 import Foundation
 import Observation
@@ -248,7 +249,9 @@ extension PlaygroundFixtureEngine {
         }
       },
       runningJobs: { _, _ in [] },
+      allRunningJobs: { _ in [] },
       cancelJob: { _, _ in },
+      goal: { _, _, _ in nil },
       moveToBackground: { _, _ in },
       viewSession: { _, _, _ in },
       contextUsage: { [weak self] _, _ in
@@ -333,3 +336,4 @@ extension PlaygroundFixtureEngine {
     )
   }
 }
+#endif

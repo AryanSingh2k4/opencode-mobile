@@ -28,23 +28,31 @@ data class OpenCodeProject(
      * `C:\Users\kit`): where sessions land when no project was chosen, not a project someone
      * works in.
      */
-    val isHomeFolder: Boolean
-        get() {
-            var parts = directory.replace('\\', '/').split('/').filter { it.isNotEmpty() }.map { it.lowercase() }
-            parts.firstOrNull()?.let { drive -> if (drive.length == 2 && drive.endsWith(":")) parts = parts.drop(1) }
+    val isHomeFolder: Boolean get() = pathParts(directory).isEmpty() || isUserHomeFolder(directory)
+
+    companion object {
+        private val nonPersonalHomeFolders = setOf("shared", "public", "guest", "default", "all users")
+
+        /** A person's home folder (`/Users/kit`, `/home/kit`, `/root`, `~`, `C:\Users\kit`), not the computer's root or a shared account folder. */
+        fun isUserHomeFolder(directory: String): Boolean {
+            val parts = pathParts(directory)
             return when (parts.size) {
-                0 -> true
                 1 -> parts[0] == "root" || parts[0] == "~"
-                2 -> parts[0] == "users" || parts[0] == "home" || parts == listOf("var", "root")
+                2 -> parts == listOf("var", "root") || ((parts[0] == "users" || parts[0] == "home") && parts[1] !in nonPersonalHomeFolders)
                 else -> false
             }
         }
 
-    companion object {
+        private fun pathParts(directory: String): List<String> {
+            var parts = directory.replace('\\', '/').split('/').filter { it.isNotEmpty() }.map { it.lowercase() }
+            parts.firstOrNull()?.let { drive -> if (drive.length == 2 && drive.endsWith(":")) parts = parts.drop(1) }
+            return parts
+        }
+
         /** A folder chosen on the server: the known project at that directory, or one named by the folder. */
         fun folder(directory: String, projects: List<OpenCodeProject>): OpenCodeProject {
             projects.firstOrNull { it.directory == directory }?.let { return it }
-            val name = ProjectMark.folderName(directory)
+            val name = ProjectMark.displayName(null, null, directory)
             return OpenCodeProject("folder:$directory", name.ifEmpty { directory }, directory)
         }
     }
@@ -78,7 +86,10 @@ data class OpenCodeModel(
     val variants: List<String> = emptyList(),
     /** `canonical`: the provider this one stands for, for its icon. */
     val canonicalProviderID: String? = null,
+    val providerName: String? = null,
 ) {
+    val providerTitle: String get() = providerName ?: providerID
+
     /** The catalog key: unique per provider, unlike [modelID]. */
     val key: String get() = catalogID ?: modelID
     val id: String get() = "$providerID/$key"
@@ -93,12 +104,12 @@ data class OpenCodeModel(
 
     companion object {
         private val vendorPrefixes = listOf(
-            "OpenCode Zen", "OpenCode", "GitHub Copilot", "OpenRouter",
+            "OpenCode Zen", "OpenCode Go", "OpenCode", "GitHub Copilot", "OpenRouter",
             "Amazon Bedrock", "Amazon", "Google Vertex", "Google",
             "Anthropic", "OpenAI", "Meta AI", "Meta", "Microsoft", "Azure",
             "xAI", "Cohere", "Alibaba", "Moonshot AI", "Moonshot",
             "Zhipu AI", "Zhipu", "Fireworks AI", "Fireworks", "Novita", "NVIDIA",
-            "DeepSeek", "Mistral AI", "Mistral",
+            "DeepSeek", "Mistral AI", "Mistral", "Groq",
         )
 
         private val familyPrefixes = listOf("Claude", "Gemini", "Mistral", "DeepSeek", "Grok", "Llama", "Qwen")
@@ -114,8 +125,8 @@ data class OpenCodeModel(
             var result = raw.trimmedWhitespace()
             if (result.isEmpty()) return raw
             val dynamicVendors = listOfNotNull(
-                ModelProviderGroup.canonicalVendorTitle(providerID),
-                canonicalProviderID?.let(ModelProviderGroup::canonicalVendorTitle),
+                vendorWord(providerID),
+                canonicalProviderID?.let(::vendorWord),
             )
             for (prefix in dynamicVendors + vendorPrefixes) {
                 val stripped = stripPrefix(prefix, result, requireAlphabeticSubmodel = false)
@@ -133,6 +144,9 @@ data class OpenCodeModel(
             }
             return result
         }
+
+        private fun vendorWord(providerID: String): String =
+            providerID.removePrefix("console-").split("-").filter { it.isNotEmpty() }.joinToString(" ")
 
         private fun stripPrefix(prefix: String, text: String, requireAlphabeticSubmodel: Boolean): String? {
             if (text.length <= prefix.length || !text.regionMatches(0, prefix, 0, prefix.length, ignoreCase = true)) return null
@@ -180,8 +194,14 @@ object ModelVariant {
 
     fun label(id: String): String = when (id) {
         "none" -> localized(R.string.server_model_variant_off)
+        "minimal" -> localized(R.string.server_model_variant_minimal)
+        "low" -> localized(R.string.server_model_variant_low)
+        "medium" -> localized(R.string.server_model_variant_medium)
+        "high" -> localized(R.string.server_model_variant_high)
         "xhigh" -> localized(R.string.server_model_variant_extra_high)
         "max" -> localized(R.string.server_model_variant_max)
+        "ultra" -> localized(R.string.server_model_variant_ultra)
+        "thinking" -> localized(R.string.server_model_variant_thinking)
         else -> id.take(1).uppercase() + id.drop(1)
     }
 
@@ -191,17 +211,40 @@ object ModelVariant {
     }.map { it.value }
 }
 
-data class OpenCodeModelCatalog(val models: List<OpenCodeModel>, val defaultModel: OpenCodeModel?) {
+data class OpenCodeModelCatalog(
+    val models: List<OpenCodeModel>,
+    val defaultModel: OpenCodeModel?,
+    /** The `model` the person's OpenCode config sets. */
+    val configuredModel: OpenCodeModelRef? = null,
+) {
     /**
-     * The model a new session starts on: the server's default (`model` in the person's OpenCode
-     * config), at the level last picked for it, since the default carries no variant. Null when the
-     * server names none.
+     * The model a new session starts on, as on the desktop app: the `model` the person's OpenCode
+     * config sets, else the most recent pick this catalog still offers ([recents], by
+     * [OpenCodeModel.id]), else the server's default. Each at the level last picked for it; a
+     * configured model without one takes its own variant. Null when the server names none.
      */
-    fun newSessionModel(levels: Map<String, String>): OpenCodeModelRef? {
+    fun newSessionModel(levels: Map<String, String>, recents: List<String>): OpenCodeModelRef? {
+        val configured = models.offered(configuredModel, levels)
+        if (configured != null) return configured
+        for (id in recents) {
+            val recent = models.firstOrNull { it.id == id } ?: continue
+            return recent.ref(recent.savedLevel(levels))
+        }
         val named = defaultModel ?: return null
         val model = models.model(named.ref) ?: named
         return model.ref(model.savedLevel(levels))
     }
+}
+
+/**
+ * [ref]'s model while the catalog offers it. The level last picked for the model, its default
+ * included, wins over the ref's own variant.
+ */
+fun List<OpenCodeModel>.offered(ref: OpenCodeModelRef?, levels: Map<String, String>): OpenCodeModelRef? {
+    if (ref == null) return null
+    val model = model(ref) ?: return null
+    val level = if (levels[model.id] == null && ref.variant in model.variants) ref.variant else model.savedLevel(levels)
+    return model.ref(level)
 }
 
 /**
@@ -246,6 +289,7 @@ data class OpenCodeSession(
     val firstPrompt: String? = null,
     /** When the session was archived (`time.archived`); null while it isn't. */
     val archivedMilliseconds: Long? = null,
+    val busyMilliseconds: Long? = null,
 ) {
     /** What every surface calls this session: the server's title, else its first prompt ([SessionTitle.display]). */
     val title: String get() = SessionTitle.display(serverTitle, firstPrompt)
@@ -359,6 +403,8 @@ data class OpenCodeHomeSnapshot(
     val activeSessionParents: Map<String, String>? = null,
     /** The cursor of the page after `sessions`; null at the end of the list. */
     val nextCursor: String? = null,
+    /** The folder the server was started in, where Start In's Default Directory starts. */
+    val defaultDirectory: String? = null,
 )
 
 /** One page of root, unarchived sessions, newest first (`GET /api/session`). */
@@ -389,18 +435,27 @@ object SessionActivity {
     }
 
     fun ancestors(active: Set<String>, parents: Map<String, String>): Set<String> {
+        if (active.isEmpty()) return emptySet()
         val busy = active.toMutableSet()
         for (id in active) {
             var current = id
-            val visited = hashSetOf(id)
             while (true) {
                 val parent = parents[current] ?: break
-                if (!visited.add(parent)) break
-                busy += parent
+                if (!busy.add(parent)) break
                 current = parent
             }
         }
         return busy
+    }
+
+    fun hasAncestor(sessionID: String, ancestor: String, parents: Map<String, String>): Boolean {
+        if (sessionID == ancestor) return false
+        var current = sessionID
+        repeat(parents.size) {
+            current = parents[current] ?: return false
+            if (current == ancestor) return true
+        }
+        return false
     }
 
     /** The parent links on the chains above [active]: all a cache needs. */

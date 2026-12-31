@@ -85,7 +85,7 @@ extension SessionFeature {
       var effects = [change]
       if let pick, pick == state.pendingModel { effects.append(applyQueuedPick(pick, sessionID: session.id, server: state.server)) }
       if let agentPick, agentPick == state.sendAgent {
-        effects.append(applyQueuedAgentPick(agentPick, sessionID: session.id, server: state.server))
+        effects.append(applyQueuedAgentPick(agentPick, sessionID: session.id, in: &state))
       }
       return .merge(effects)
 
@@ -104,7 +104,7 @@ extension SessionFeature {
       haptics.play(.tap)
       // Queued, it no longer switches the run; a waiting pick waits with it.
       if let pick = state.pendingModel { state.queuedPicks[id] = pick }
-      if let agent = waitingAgent(state) { state.queuedAgentPicks[id] = agent }
+      if let agent = state.waitingAgent { state.queuedAgentPicks[id] = agent }
       return changeDelivery(id, to: .queue, from: .steer, sessionID: session.id, in: &state)
 
     case let .pendingInputCancelTapped(id):
@@ -142,7 +142,7 @@ extension SessionFeature {
       // A queued message sent now goes back to the pill until the inbox
       // read says otherwise.
       if let restoring { restorePendingInputDelivery(restoring, for: inputID, in: &state) }
-      if generation == state.runWorkGeneration, !state.isExternallyActive, !(state.isSubmittingPrompt && state.failedSends.isEmpty) {
+      if generation == state.runWorkGeneration, !state.isExternallyActive, !state.isSubmittingPrompt {
         state.isAwaitingReply = false
       }
       haptics.play(.error)
@@ -349,7 +349,7 @@ extension SessionFeature {
       // ended leaves the Working line at once, as the stream's end does.
       state.supersedeRunWork()
       state.isExternallyActive = false
-      if !(state.isSubmittingPrompt && state.failedSends.isEmpty) { state.isAwaitingReply = false }
+      if !state.isSubmittingPrompt { state.isAwaitingReply = false }
       return .merge(
         .send(.externalRunStateChanged(isRunning: false)),
         fetchQueuedInputs(server: state.server, sessionID: sessionID)
@@ -399,7 +399,7 @@ extension SessionFeature {
       state.queuedInputs[index].delivery = restoring
     }
     if restoring == .queue, let pick = state.pendingModel { state.queuedPicks[inputID] = pick }
-    if restoring == .queue, let agent = waitingAgent(state) { state.queuedAgentPicks[inputID] = agent }
+    if restoring == .queue, let agent = state.waitingAgent { state.queuedAgentPicks[inputID] = agent }
   }
 
   private func changeDelivery(
@@ -433,9 +433,9 @@ extension SessionFeature {
       if let backgroundKey {
         do throws(OpenCodeClientError) {
           try await openCodeClient.moveToBackground(server, sessionID)
-          await send(.moveToBackgroundFinished(sessionID: sessionID, key: backgroundKey, nil, isAutomatic: true))
+          await send(.moveToBackgroundFinished(sessionID: sessionID, key: backgroundKey, nil))
         } catch {
-          await send(.moveToBackgroundFinished(sessionID: sessionID, key: backgroundKey, error, isAutomatic: true))
+          await send(.moveToBackgroundFinished(sessionID: sessionID, key: backgroundKey, error))
         }
       }
       do throws(OpenCodeClientError) {
@@ -553,7 +553,7 @@ extension SessionFeature {
     let rows = Self.promptRows(
       messageID: id, text: input.text, source: input.source,
       images: (localImages?.isEmpty == false ? localImages : nil) ?? input.images,
-      fileReferences: input.files, inlineFiles: input.inlineFiles
+      fileReferences: input.files, inlineFiles: input.inlineFiles, quotes: input.quotes
     )
     guard !rows.isEmpty else { return }
     let previousFirstID = state.visibleItems.first?.id
@@ -612,7 +612,7 @@ extension SessionFeature {
 
     func contains(_ item: OpenCodeTranscriptItem) -> Bool {
       switch item {
-      case let .userText(id, _, _), let .compaction(id, _), let .modelSwitch(id, _, _, _):
+      case let .userText(id, _, _, _), let .compaction(id, _), let .modelSwitch(id, _, _, _):
         id == messageID
       case let .userImages(id, _):
         id == images

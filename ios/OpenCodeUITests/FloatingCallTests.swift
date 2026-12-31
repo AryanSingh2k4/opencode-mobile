@@ -16,7 +16,7 @@ final class FloatingCallTests: SessionLabUITestCase {
   /// The call starts from the drawer's Call button, which closes back onto
   /// the session.
   func testFloatingCallCompare() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab", launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"))
+    try await start(mode: "markdown", launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"))
     _ = try await fixture(path: "/lab/other-session", body: ["action": "unread", "count": 2])
     tap(button("Open sessions"))
     XCTAssertTrue(drawerCallButton.waitForExistence(timeout: 8))
@@ -73,7 +73,7 @@ final class FloatingCallTests: SessionLabUITestCase {
   /// switch through the drawer, and the capsule with End.
   func testFloatingCallStills() async throws {
     for appearance in ["dark", "light"] {
-      try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab", launchArguments: interfaceStyleArguments(appearance))
+      try await start(mode: "markdown", launchArguments: interfaceStyleArguments(appearance))
       _ = try await fixture(path: "/lab/other-session", body: ["action": "unread", "count": 2])
       tap(button("Open sessions"))
       XCTAssertTrue(drawerCallButton.waitForExistence(timeout: 8))
@@ -104,22 +104,25 @@ final class FloatingCallTests: SessionLabUITestCase {
       XCTAssertTrue(end.waitForExistence(timeout: 3))
       try await waitUntilStill([end])
       XCTAssertTrue(app.staticTexts["Talking in"].exists, "The panel names the session it's talking to")
-      // The controls are one row of equal circles on one line.
-      let controls = ["Mute", "Pause", "Camera", "Add", "End voice call"].map { button($0) }
+      // Mute and End are two equal capsules across one row.
+      let controls = ["Mute", "End voice call"].map { button($0) }
       for control in controls { XCTAssertTrue(control.exists, control.label) }
       let rows = Set(controls.map { Int($0.frame.midY.rounded()) })
       XCTAssertLessThanOrEqual((rows.max() ?? 0) - (rows.min() ?? 0), 1, "The panel's controls share one baseline")
       let widths = Set(controls.map { Int($0.frame.width.rounded()) })
       XCTAssertLessThanOrEqual((widths.max() ?? 0) - (widths.min() ?? 0), 1, "The panel's controls are the same size")
       for control in controls { XCTAssertGreaterThanOrEqual(control.frame.height, 44) }
-      XCTAssertFalse(app.staticTexts["Camera"].exists, "The controls carry no text labels")
+      XCTAssertGreaterThan(controls[1].frame.minX, controls[0].frame.maxX, "Mute leads, End trails")
+      XCTAssertGreaterThan(controls[0].frame.width + controls[1].frame.width, app.frame.width * 0.75, "The capsules span the card")
+      XCTAssertFalse(button("Pause").exists, "Only Mute and End")
       capture("floating-call-panel-\(appearance)")
-      // Dragged up by its status, the card grows into the sheet.
-      let status = app.descendants(matching: .any)["floating-call-status"]
-      let from = point(status.frame)
+      // Dragged up by its header, the card grows into the sheet.
+      let header = app.descendants(matching: .any)["floating-call-header"]
+      let cardHeaderY = header.frame.minY
+      let from = point(header.frame)
       from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -360)), withVelocity: .fast, thenHoldForDuration: 0)
       try await Task.sleep(for: .seconds(3))
-      XCTAssertLessThan(status.frame.minY, app.frame.height * 0.45, "Dragged up, the card becomes the sheet")
+      XCTAssertLessThan(header.frame.minY, cardHeaderY - 200, "Dragged up, the card becomes the sheet")
       capture("floating-call-sheet-\(appearance)")
       tap(button("Minimize"))
       try await waitUntilStill([orb])
@@ -144,7 +147,10 @@ final class FloatingCallTests: SessionLabUITestCase {
     }
 
     // The capsule keeps End one tap away.
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab", launchArguments: interfaceStyleArguments("dark") + ["-lab-floating-call-style", "capsule"])
+    try await start(
+      mode: "markdown",
+      launchArguments: interfaceStyleArguments("dark") + ["-lab-floating-call-style", "capsule"]
+    )
     startCallFromDrawer()
     XCTAssertTrue(orb.waitForExistence(timeout: 5))
     let end = button("End voice call")
@@ -155,7 +161,10 @@ final class FloatingCallTests: SessionLabUITestCase {
     XCTAssertTrue(orb.waitForNonExistence(timeout: 5))
 
     // Reduce Motion: it appears in place.
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab", launchArguments: interfaceStyleArguments("dark") + ["-lab-reduce-motion", "YES"])
+    try await start(
+      mode: "markdown",
+      launchArguments: interfaceStyleArguments("dark") + ["-lab-reduce-motion", "YES"]
+    )
     startCallFromDrawer(closesDrawer: false)
     XCTAssertTrue(orb.waitForExistence(timeout: 5))
     try await Task.sleep(for: .milliseconds(120))
@@ -164,7 +173,7 @@ final class FloatingCallTests: SessionLabUITestCase {
 
   /// Dragged across to the leading side, the orb eases back off the edge and rests there.
   func testFloatingCallDraggedToLeadingSide() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab", launchArguments: interfaceStyleArguments("dark"))
+    try await start(mode: "markdown", launchArguments: interfaceStyleArguments("dark"))
     startCallFromDrawer()
     XCTAssertTrue(orb.waitForExistence(timeout: 5))
     try await waitUntilStill([orb])
@@ -186,7 +195,7 @@ final class FloatingCallTests: SessionLabUITestCase {
   /// found while the screen is still and tapped by its point, and the test
   /// keeps out of the way while anything moves.
   func testFloatingCallMotionTour() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab", launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"))
+    try await start(mode: "markdown", launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"))
     let message = point(app.textViews.firstMatch.frame)
     tap(button("Open sessions"))
     XCTAssertTrue(drawerCallButton.waitForExistence(timeout: 8))
@@ -211,15 +220,15 @@ final class FloatingCallTests: SessionLabUITestCase {
     try await markSyncPoint()
     point(orbFrame).tap()
     try await Task.sleep(for: .seconds(1.5))
-    let status = app.descendants(matching: .any)["floating-call-status"]
-    XCTAssertTrue(status.waitForExistence(timeout: 3))
-    let statusAt = point(status.frame)
+    let header = app.descendants(matching: .any)["floating-call-header"]
+    XCTAssertTrue(header.waitForExistence(timeout: 3))
+    let headerAt = point(header.frame)
     try await markSyncPoint()
-    statusAt.press(forDuration: 0.05, thenDragTo: statusAt.withOffset(CGVector(dx: 0, dy: -360)), withVelocity: .fast, thenHoldForDuration: 0)
+    headerAt.press(forDuration: 0.05, thenDragTo: headerAt.withOffset(CGVector(dx: 0, dy: -360)), withVelocity: .fast, thenHoldForDuration: 0)
     try await Task.sleep(for: .seconds(1.6))
-    let raisedStatus = point(status.frame)
+    let raisedHeader = point(header.frame)
     try await markSyncPoint()
-    raisedStatus.press(forDuration: 0.05, thenDragTo: raisedStatus.withOffset(CGVector(dx: 0, dy: 300)), withVelocity: .fast, thenHoldForDuration: 0)
+    raisedHeader.press(forDuration: 0.05, thenDragTo: raisedHeader.withOffset(CGVector(dx: 0, dy: 300)), withVelocity: .fast, thenHoldForDuration: 0)
     try await Task.sleep(for: .seconds(1.4))
     let minimizeAt = point(button("Minimize").frame)
     try await markSyncPoint()
@@ -288,18 +297,18 @@ final class FloatingCallTests: SessionLabUITestCase {
   /// header and the composer; a tap still opens the card; and the capsule's
   /// End still ends the call under the orb's drag.
   func testOrbDragNeverExpands() async throws {
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab", launchArguments: interfaceStyleArguments("dark"))
+    try await start(mode: "markdown", launchArguments: interfaceStyleArguments("dark"))
     startCallFromDrawer()
     XCTAssertTrue(orb.waitForExistence(timeout: 5))
     try await waitUntilStill([orb])
     let rested = orb.frame
     let composerTop = app.descendants(matching: .any)["session-composer"].frame.minY
-    let status = app.descendants(matching: .any)["floating-call-status"]
+    let header = app.descendants(matching: .any)["floating-call-header"]
 
     // Straight up and quick, like the drag that used to grow the card.
     point(rested).press(forDuration: 0.05, thenDragTo: point(rested).withOffset(CGVector(dx: 0, dy: -220)), withVelocity: .fast, thenHoldForDuration: 0)
     try await Task.sleep(for: .seconds(2.5))
-    XCTAssertFalse(status.exists, "A drag up moves the orb, it doesn't open the card")
+    XCTAssertFalse(header.exists, "A drag up moves the orb, it doesn't open the card")
     XCTAssertFalse(button("End voice call").exists)
     let moved = orb.frame
     XCTAssertLessThan(moved.midY, rested.midY - 150, "The orb went where it was dragged")
@@ -308,7 +317,7 @@ final class FloatingCallTests: SessionLabUITestCase {
     // the edge and the header.
     point(moved).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 30, dy: 40)), withVelocity: .fast, thenHoldForDuration: 0)
     try await Task.sleep(for: .seconds(3))
-    XCTAssertFalse(status.exists, "A throw doesn't open the card")
+    XCTAssertFalse(header.exists, "A throw doesn't open the card")
     let thrown = orb.frame
     XCTAssertEqual(thrown.minX, 16, accuracy: 3, "It rests clear of the leading edge")
     XCTAssertEqual(thrown.minY, 124, accuracy: 3, "It rests below the header")
@@ -329,7 +338,10 @@ final class FloatingCallTests: SessionLabUITestCase {
     XCTAssertTrue(orb.waitForNonExistence(timeout: 5))
 
     // The capsule's End takes the touch under the orb's drag.
-    try await start(mode: "markdown", expectsReview: false, sessionTitle: "Session rendering lab", launchArguments: interfaceStyleArguments("dark") + ["-lab-floating-call-style", "capsule"])
+    try await start(
+      mode: "markdown",
+      launchArguments: interfaceStyleArguments("dark") + ["-lab-floating-call-style", "capsule"]
+    )
     startCallFromDrawer()
     let end = button("End voice call")
     XCTAssertTrue(end.waitForExistence(timeout: 5))

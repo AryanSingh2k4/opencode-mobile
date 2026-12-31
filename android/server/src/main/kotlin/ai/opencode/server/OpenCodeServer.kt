@@ -4,15 +4,16 @@ import ai.opencode.core.strings.localized
 import ai.opencode.server.internal.UrlParts
 import ai.opencode.server.internal.percentEncodePath
 import ai.opencode.server.internal.percentEncodeQueryComponent
+import ai.opencode.server.model.AgentFileReference
 import ai.opencode.server.model.MachinePath
 import ai.opencode.server.model.trimmedWhitespace
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.net.URI
 import java.util.Base64
 
 /**
@@ -44,6 +45,11 @@ data class OpenCodeServer(
      * before this was kept: every address is equal, as before.
      */
     val preferredURLs: List<String> = emptyList(),
+    /**
+     * The machine's name from `GET /api/info`'s `hostname` at pairing, cleaned
+     * ([displayName]). Kept apart from [name] so it never passes for one the user chose.
+     */
+    val reportedHostname: String? = null,
 ) {
     @Serializable
     data class Header(val name: String, val value: String) {
@@ -62,14 +68,17 @@ data class OpenCodeServer(
     /** The address currently in use. Saved entries are deduplicated by [persistenceID]. */
     val id: String get() = url
 
+    /** Every address to try, primary first, deduplicated. */
+    @Transient
+    val candidateURLs: List<String> = if (alternateURLs.isEmpty()) listOf(url) else (listOf(url) + alternateURLs).distinct()
+
     /** Stable across whichever LAN/tailnet address won the latest connection. */
-    val persistenceID: String get() = (listOf(username) + candidateURLs.sorted()).joinToString("|")
+    @Transient
+    val persistenceID: String =
+        if (alternateURLs.isEmpty()) "$username|$url" else (listOf(username) + candidateURLs.sorted()).joinToString("|")
 
     /** The same server under a changed address set or username still replaces its old entry. */
-    fun supersedes(saved: OpenCodeServer): Boolean = saved.persistenceID == persistenceID || saved.url == url
-
-    /** Every address to try, primary first, deduplicated. */
-    val candidateURLs: List<String> get() = (listOf(url) + alternateURLs).distinct()
+    fun supersedes(saved: OpenCodeServer): Boolean = saved.persistenceID == persistenceID || saved.url == url || ServerAddress.of(saved.url) == ServerAddress.of(url)
 
     /**
      * This server with [preferred]'s address order, when both list the same addresses. Pairing
@@ -122,16 +131,30 @@ data class OpenCodeServer(
         }
 
     /**
-     * The machine's name when an address carries one: the first label of a tailnet
-     * (`basebook.tail1234.ts.net`) or Bonjour (`basebook.local`) name. Otherwise the
-     * address in use, shortened the same way.
+     * The machine's name: [reportedHostname] when the server reported one, else the first label of
+     * a tailnet (`basebook.tail1234.ts.net`) or Bonjour (`basebook.local`) name, else of another
+     * readable name among the addresses ([preferredHostname]). Otherwise the address in use,
+     * shortened the same way.
      */
     val defaultName: String
         get() {
-            val named = candidateURLs.asSequence()
-                .mapNotNull { UrlParts.parse(it)?.host?.lowercase() }
-                .firstOrNull { it.endsWith(".ts.net") || it.endsWith(".local") }
-            return machineName(named ?: host)
+            val reported = reportedHostname?.trim().orEmpty()
+            if (reported.isNotEmpty()) return reported
+            return machineName(preferredHostname ?: host)
+        }
+
+    /**
+     * The most readable host among the addresses: a tailnet or Bonjour name, then `.exe.xyz`, then
+     * any other name that isn't `localhost` or an OpenTunnel address. Null when every one is an IP.
+     */
+    val preferredHostname: String?
+        get() {
+            val hosts = candidateURLs.mapNotNull { UrlParts.parse(it)?.host?.lowercase()?.ifEmpty { null } }
+            hosts.firstOrNull { it.endsWith(".ts.net") || it.endsWith(".local") }?.let { return it }
+            hosts.firstOrNull { it.endsWith(".exe.xyz") }?.let { return it }
+            return hosts.firstOrNull { host ->
+                !isOpenTunnelHost(host) && host != "localhost" && HostAddress.of(host)?.isIP != true
+            }
         }
 
     /** Adds this server's custom headers, then its credentials: the password always supplies `Authorization`. */
@@ -174,17 +197,26 @@ data class OpenCodeServer(
         }
     }
 
-    /** A re-paired server keeps the name and headers its saved entry had: a pairing code carries neither. */
+    /** A re-paired server keeps the name, headers and address spellings its saved entry had. */
     fun keepingLocalSettings(saved: List<OpenCodeServer>): OpenCodeServer {
-        val old = saved.firstOrNull(::supersedes) ?: return this
+        val old = saved.firstOrNull { supersedes(it) || keepingSpellings(it).persistenceID == it.persistenceID } ?: return this
         // A name the user gave wins over the one the computer reports.
-        return copy(name = old.name ?: name, headers = headers.ifEmpty { old.headers })
+        // A freshly reported hostname replaces an older one.
+        return keepingSpellings(old).copy(name = old.name ?: name, headers = headers.ifEmpty { old.headers }, reportedHostname = reportedHostname ?: old.reportedHostname)
+    }
+
+    private fun keepingSpellings(old: OpenCodeServer): OpenCodeServer {
+        val spelling = { address: String ->
+            val target = ServerAddress.of(address)
+            old.candidateURLs.firstOrNull { ServerAddress.of(it) == target } ?: address
+        }
+        return copy(url = spelling(url), alternateURLs = alternateURLs.map(spelling), preferredURLs = preferredURLs.map(spelling))
     }
 
     /** No saved entry is this server or shares one of its addresses: pairing it adds a computer. */
     fun isNewComputer(saved: List<OpenCodeServer>): Boolean {
-        val addresses = candidateURLs.toSet()
-        return saved.none { supersedes(it) || it.candidateURLs.any(addresses::contains) }
+        val addresses = candidateURLs.mapTo(HashSet(), ServerAddress::of)
+        return saved.none { supersedes(it) || it.candidateURLs.any { url -> ServerAddress.of(url) in addresses } }
     }
 
     val isSecure: Boolean get() = url.lowercase().startsWith("https")
@@ -230,20 +262,15 @@ data class OpenCodeServer(
             val url = source.toHttpUrlOrNull() ?: return null
             return Request.Builder().url(url).build()
         }
-        if (!source.startsWith("sandbox:")) MachinePath.parse(source)?.let { return machineFileReadRequest(it) }
+        val link = source.trim()
+        val sandboxed = link.startsWith("sandbox:", ignoreCase = true)
+        val file = AgentFileReference.fromLink(if (sandboxed) link.substring("sandbox:".length) else link) ?: return null
+        val target = file.target(directory) ?: return null
+        target.machinePath?.let { return if (sandboxed) null else machineFileReadRequest(it) }
         if (directory == null) return null
-        val path = when {
-            source.startsWith("file://") -> (try { URI(source).path } catch (_: Exception) { null }) ?: source
-            source.startsWith("sandbox:") -> source.removePrefix("sandbox:")
-            else -> source
-        }
-        val relativePath = when {
-            path.startsWith("$directory/") -> path.substring(directory.length + 1)
-            path.startsWith("/") -> return null
-            else -> path
-        }
         // Only the open session's own directory is read, so this boots no extra locations.
-        return fileReadRequest(location = directory, relativePath = relativePath)
+        if (target.location != directory && target.location != AgentFileReference.normalized(directory)) return null
+        return fileReadRequest(location = directory, relativePath = target.relativePath)
     }
 
     /**
@@ -296,12 +323,52 @@ data class OpenCodeServer(
             return "$scheme://$host:$port"
         }
 
-        /** A host name's first label ("basebook" of basebook.tail1234.ts.net:4443), or the whole address for an IP. */
+        /**
+         * A host name's first label ("basebook" of basebook.tail1234.ts.net:4443), "OpenCode Server"
+         * for an OpenTunnel address, or the whole address for an IP.
+         */
         fun machineName(host: String): String {
-            val address = host.split(":", limit = 2).firstOrNull() ?: host
+            val address = if (host.startsWith("[")) host else host.split(":", limit = 2).firstOrNull() ?: host
+            if (isOpenTunnelHost(address)) return localized(R.string.server_friendly_name_opentunnel)
             val labels = address.split(".").filter { it.isNotEmpty() }
             if (labels.size <= 1 || address.all { it.isDigit() || it == '.' }) return host
             return labels.first()
+        }
+
+        /** An OpenTunnel address (`*.opentunnel.xyz`, with or without a port): its random subdomain isn't a name. */
+        fun isOpenTunnelHost(host: String): Boolean {
+            val trimmed = host.trim()
+            val withoutPort = if (trimmed.startsWith("[")) trimmed else trimmed.split(":", limit = 2).first()
+            val lower = withoutPort.lowercase().trim('.')
+            return lower == "opentunnel.xyz" || lower.endsWith(".opentunnel.xyz")
+        }
+
+        /**
+         * A name to show from `GET /api/info`'s `hostname` ("olive-box" → "Olive Box", "my-mac.local"
+         * → "My Mac"). Null for a blank value, an IP, `localhost`, a cloud default `ip-10-0-0-5` or
+         * an OpenTunnel address.
+         */
+        fun displayName(fromHostname: String): String? {
+            val trimmed = fromHostname.trim().trim('.')
+            if (trimmed.isEmpty() || isOpenTunnelHost(trimmed)) return null
+            if (trimmed.contains(":") || HostAddress.of(trimmed)?.isIP == true) return null
+            val first = trimmed.split(".").first()
+            if (first.isEmpty() || first.lowercase() == "localhost" || isCloudDefaultIPHostname(first)) return null
+            // The server's own text: no control or direction characters, and short enough for a row.
+            val clean = first.filter { char ->
+                val type = Character.getType(char)
+                type != Character.CONTROL.toInt() && type != Character.FORMAT.toInt()
+            }.take(64)
+            val words = clean.split('-', '_').filter { it.isNotEmpty() }
+            val label = words.joinToString(" ") { word -> word.substring(0, 1).uppercase() + word.substring(1) }
+            return label.ifEmpty { null }
+        }
+
+        /** A cloud machine's default name from its IP: `ip-10-0-0-5`, `ip-172-31-42-9`. */
+        private fun isCloudDefaultIPHostname(label: String): Boolean {
+            val parts = label.split("-")
+            if (parts.size != 5 || parts[0].lowercase() != "ip") return false
+            return parts.drop(1).all { part -> part.isNotEmpty() && part.all(Char::isDigit) }
         }
 
         /** A server only reachable from the machine running it: the phone can never connect. */
@@ -318,6 +385,24 @@ data class OpenCodeServer(
                 ConnectionRoute.Loopback -> 3
             }
             return scope * 2 + if (parts.scheme?.lowercase() == "https") 0 else 1
+        }
+    }
+}
+
+/** A typed server address without surrounding space or trailing slashes. */
+@JvmInline
+value class ServerAddress private constructor(val url: String) {
+    /** The first spelling in [saved] that names this address, so its persistence ID survives; else [url]. */
+    fun keepingSpelling(saved: List<String>): String = saved.firstOrNull { of(it) == this } ?: url
+
+    companion object {
+        fun of(text: String): ServerAddress {
+            val trimmed = text.trim()
+            val separator = trimmed.indexOf("://")
+            val floor = if (separator < 0) 0 else separator + 3
+            var end = trimmed.length
+            while (end > floor && trimmed[end - 1] == '/') end--
+            return ServerAddress(trimmed.substring(0, end))
         }
     }
 }

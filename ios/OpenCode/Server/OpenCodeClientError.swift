@@ -30,6 +30,8 @@ nonisolated struct OpenCodeClientError: Error, Equatable, Sendable {
 
   static let unreachableMessage = "Couldn’t reach the OpenCode server"
   static let folderGoneMessage = "The folder is gone"
+  static let rejectedCredentialsMessage = "The server rejected these credentials."
+  static let refusedReplyMessage = "The server refused this reply"
 
   /// A 404 whose body is the server's tagged `LocationNotFoundError`.
   static func isLocationMissing(status: Int, body: Data) -> Bool {
@@ -62,12 +64,20 @@ nonisolated struct OpenCodeClientError: Error, Equatable, Sendable {
     return formatter
   }())
 
+  /// Upper bound on a parsed `Retry-After` delay so huge values never overflow
+  /// `Duration` conversion while remaining well above `RetryPolicy.longestRetryAfter`.
+  static let maxRetryAfterSeconds: TimeInterval = 86_400
+
   /// A `Retry-After` value: seconds, or an HTTP date.
   static func retryAfter(_ header: String?, now: Date = Date()) -> TimeInterval? {
     guard let header = header?.trimmingCharacters(in: .whitespaces), !header.isEmpty else { return nil }
-    if let seconds = TimeInterval(header) { return max(0, seconds) }
-    let parsed = httpDateFormatter.withLock { $0.date(from: header) }
-    return parsed.map { max(0, $0.timeIntervalSince(now)) }
+    if let seconds = TimeInterval(header) {
+      return seconds.isFinite ? min(max(0, seconds), maxRetryAfterSeconds) : nil
+    }
+    guard let delta = httpDateFormatter.withLock({ $0.date(from: header) })?.timeIntervalSince(now),
+          delta.isFinite
+    else { return nil }
+    return min(max(0, delta), maxRetryAfterSeconds)
   }
 
   static let uploadsUnsupported = Self(

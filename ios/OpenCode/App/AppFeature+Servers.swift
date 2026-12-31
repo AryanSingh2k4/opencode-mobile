@@ -47,6 +47,7 @@ extension AppFeature {
       state.password = ""
       state.alternateURLs = []
       state.serverName = ""
+      state.reportedHostname = nil
       state.headers = []
     }
   }
@@ -62,12 +63,12 @@ extension AppFeature {
     guard let text = pasteboard.string(), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
       haptics.play(.error)
       state.pasteError = emptyClipboardMessage
-      return cancelConnection(&state)
+      return state.resonance.isPresented && state.home != nil ? cancelResonanceAttempt(&state) : cancelConnection(&state)
     }
     if case let .failure(error) = validatePairing(text) {
       haptics.play(.error)
       state.pasteError = pairingProblem(for: error.message)
-      return cancelConnection(&state)
+      return state.resonance.isPresented && state.home != nil ? cancelResonanceAttempt(&state) : cancelConnection(&state)
     }
     return .send(.pairingCodeScanned(text))
   }
@@ -90,6 +91,16 @@ extension AppFeature {
   static func withDefaultScheme(_ address: String) -> String {
     guard !address.isEmpty, !address.contains("://") else { return address }
     return "http://" + address
+  }
+}
+
+extension AppFeature.State {
+  /// The form's address as it connects and saves: trimmed, with a scheme, and
+  /// in the spelling an edited or saved server already has.
+  var typedServerAddress: String {
+    let typed = AppFeature.withDefaultScheme(serverURL.trimmingCharacters(in: .whitespacesAndNewlines))
+    let known = [editingSavedServer].compactMap { $0 } + knownServers
+    return OpenCodeServer.address(typed, keeping: known.map(\.url))
   }
 }
 

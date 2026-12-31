@@ -28,12 +28,18 @@ extension SessionFeature {
       guard state.taskIdentity == identity, state.takesPasteAttachments else { return .none }
       return appendAttachments([attachment], to: &state)
 
+    case let .composerAttachments(.inlineFileLoaded(attachment, identity)):
+      guard state.taskIdentity == identity else { return .none }
+      return appendAttachments([attachment], to: &state)
+
     case .composerAttachments(.attachmentRemoved),
          .composerAttachments(.locationTapped),
          .composerAttachments(.locationResponse(.failure)),
          .composerAttachments(.locationRemoved),
          .composerAttachments(.locationErrorDismissed),
-         .composerAttachments(.locationSettingsTapped):
+         .composerAttachments(.locationSettingsTapped),
+         .composerAttachments(.quoteRemoved),
+         .composerAttachments(.quoteCommented):
       return .none
 
     case let .composerAttachments(.filesStaged(files)):
@@ -44,7 +50,7 @@ extension SessionFeature {
         if file.mime == AttachmentFileType.pdfMime, file.size <= AttachmentFileType.maxInlineBytes,
            state.currentModelReads("pdf") {
           effects.append(
-            ComposerAttachmentsFeature.readInlineFile(file)
+            ComposerAttachmentsFeature.readInlineFile(file, from: state.taskIdentity)
               .map(Action.composerAttachments)
           )
           continue
@@ -58,7 +64,7 @@ extension SessionFeature {
         effects.append(upload(file.id, in: &state))
         staged = true
       }
-      // An inline file ticks as `attachmentAdded` when its bytes are read.
+      // An inline file ticks as `inlineFileLoaded` when its bytes are read.
       if staged { haptics.play(.selection) }
       return .merge(effects)
 
@@ -81,7 +87,9 @@ extension SessionFeature {
     case let .composerAttachments(.fileUploadFinished(id, .failure(error))):
       if error.isUnsupported {
         let serverID = state.server.persistenceID
-        state.$uploadUnsupportedServerIDs.withLock { _ = $0.insert(serverID) }
+        if !state.uploadUnsupportedServerIDs.contains(serverID) {
+          state.$uploadUnsupportedServerIDs.withLock { _ = $0.insert(serverID) }
+        }
       }
       updateFile(id, in: &state) { file in
         file.status = .failed(error.isUnsupported ? "Server doesn’t support files" : "Couldn’t upload")

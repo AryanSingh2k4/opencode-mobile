@@ -6,7 +6,9 @@ extension HomeFeature {
     switch action {
     case .browser, _ where action.sendsComposer:
       // The drawer lists the root, which is where the activity shows.
-      state.noteScreenSendIfAccepted(detail: state.subagentStack[id: id], action: action, at: now)
+      if action.isBrowserAskSent || action.sendsComposer {
+        state.noteScreenSendIfAccepted(detail: state.subagentStack[id: id], action: action, at: now)
+      }
       guard case .browser = action,
             state.subagentStack.last?.id == id,
             let detail = state.subagentStack[id: id],
@@ -24,7 +26,7 @@ extension HomeFeature {
         state.sessionDetail?.modelApplied(model, sessionID: sessionID)
       }
       return .none
-    case .modelPicked, .variantPicked, .pendingRequestsResponse, .requestDock:
+    case .modelPicked, .variantPicked, .agentPicked, .agentApplied, .pendingRequestsResponse, .requestDock:
       state.syncTopSubagentVoiceTarget(id: id)
       return .none
     case let .viewAcknowledged(sessionID, idle):
@@ -82,7 +84,7 @@ extension HomeFeature {
       // The session reducer has already run: an accepted send cleared the
       // draft and is awaiting its reply. Recents lists roots.
       guard let sessionID = state.noteScreenSendIfAccepted(detail: state.sessionDetail, action: action, at: now) else { return .none }
-      if action != .browser(.askSent), let session = state.sessions.first(where: { $0.id == sessionID }) {
+      if !action.isBrowserAskSent, let session = state.sessions.first(where: { $0.id == sessionID }) {
         shareInbox.donateSuggestion(state.server.persistenceID, sessionID, session.title)
       }
       return startSessionActivity(&state, sessionID: sessionID)
@@ -95,13 +97,16 @@ extension HomeFeature {
       return sessionMoved(&state, sessionID: sessionID, directory: directory)
 
     case let .familyPicked(sessionID):
-      if var detail = state.sessionDetail, detail.session?.id == sessionID,
-         let snapshot = state.sessionSnapshots[sessionID],
-         snapshot.session.directory == detail.session?.directory {
-        snapshot.restoreSessionData(into: &detail)
-        // What the reader saw there last time, as reopening it would.
-        detail.noteOpening(seen: snapshot.seenItemIDs, unread: snapshot.hasUnseenItems)
-        detail.reconcileInvariants()
+      if var detail = state.sessionDetail, detail.session?.id == sessionID {
+        if let snapshot = state.sessionSnapshots[sessionID],
+           snapshot.session.directory == detail.session?.directory {
+          snapshot.restoreSessionData(into: &detail)
+          // What the reader saw there last time, as reopening it would.
+          detail.noteOpening(seen: snapshot.seenItemIDs, unread: snapshot.hasUnseenItems)
+          detail.reconcileInvariants()
+        } else {
+          state.restorePersistedPick(into: &detail)
+        }
         state.sessionDetail = detail
       }
       if state.sessionDetail?.readsOnView == true,
@@ -121,6 +126,7 @@ extension HomeFeature {
     case .task:
       guard let detail = state.sessionDetail,
             !detail.initialTranscriptRequestIsExternal,
+            !detail.initialTranscriptIsFresh,
             let sessionID = detail.session?.id else { return .none }
       return cancelBackgroundTranscriptReads(&state, including: [sessionID])
 
@@ -133,16 +139,33 @@ extension HomeFeature {
     case .visibilityChanged(false) where state.sessionDetail.map { $0.isSceneActive || $0.isBackgrounded } ?? true,
          .sceneEnteredBackground:
       guard state.selectedTranscriptFetch != nil else { return .none }
-      state.selectedTranscriptFetch = nil
+      state.cancelSelectedTranscriptFetch()
       state.sessionDetail?.initialTranscriptRequestIsExternal = false
       state.sessionDetail?.isLoading = false
       return .cancel(id: CancelID.selectedTranscript)
+
+    case .firstContentFrameRendered:
+      guard let detail = state.sessionDetail,
+            detail.hasRenderedFirstContentFrame,
+            let sessionID = detail.session?.id else { return .none }
+      let receipt = acknowledgeInitialViewIfReady(&state)
+      let shouldPrefetch = detail.initialTranscriptIsFresh
+        && sessionID != detail.draftBecameSessionID
+        && detail.loadError == nil
+      return .merge(receipt, shouldPrefetch ? prefetchTranscripts(state) : .none)
 
     case let .acceptedTranscriptUpdated(sessionID, items):
       state.publishTranscript(sessionID: sessionID, items: items)
       state.persistTranscriptCache(including: sessionID)
       state.syncSeenItemsFromOpenDetail(sessionID: sessionID)
-      return prefetchTranscripts(state)
+      let receipt = acknowledgeInitialViewIfReady(&state)
+      // Defer speculative prefetch until Frame 1 commits whenever the open
+      // session is visible on screen (or awaiting its uncached view receipt),
+      // while allowing headless reducer refreshes (`!detail.isVisible`) to warm neighbors.
+      guard let detail = state.sessionDetail,
+            !detail.awaitsInitialViewReceipt,
+            detail.hasRenderedFirstContentFrame || !detail.isVisible else { return receipt }
+      return .merge(receipt, prefetchTranscripts(state))
 
     case .newMessagesPassed, .newMessagesFit:
       if let sessionID = state.sessionDetail?.session?.id {
@@ -153,6 +176,18 @@ extension HomeFeature {
     case let .modelApplied(sessionID, model),
          let .voice(.presented(.delegate(.pendingModelApplied(sessionID, model)))):
       state.noteModel(model, sessionID: sessionID)
+      return .none
+
+    case let .agentApplied(sessionID, agent),
+         let .voice(.presented(.delegate(.agentApplied(sessionID, agent)))):
+      if let index = state.sessions.firstIndex(where: { $0.id == sessionID }) { state.sessions[index].agent = agent }
+      // A call's request can land after the screen moved on, or in a pushed subagent.
+      if var snapshot = state.sessionSnapshots[sessionID] {
+        snapshot.session.agent = agent
+        if let index = snapshot.family.firstIndex(where: { $0.id == sessionID }) { snapshot.family[index].agent = agent }
+        state.sessionSnapshots[sessionID] = snapshot
+      }
+      for id in state.subagentStack.ids { state.subagentStack[id: id]?.agentApplied(agent, sessionID: sessionID) }
       return .none
 
     case let .voice(.presented(.delegate(.modelSwitched(sessionID?, model)))):
@@ -195,6 +230,7 @@ extension HomeFeature {
         state.isSettingsShown = false
         state.whatsNew.isPresented = false
         state.pendingDeletion = nil
+        state.pendingRename = nil
         state.clearSessionCovers(session.id)
         if let index = state.sessions.firstIndex(where: { $0.id == session.id }) {
           // The event stream may have listed it before its model was set.
@@ -221,6 +257,22 @@ extension HomeFeature {
         return resolveSessionLinks(ids, into: &state)
       case let .openSessionLink(id):
         return openSessionLink(id, into: &state)
+      case let .answerSideQuestion(sessionID, id, prompt):
+        let server = state.server
+        let openCodeClient = openCodeClient
+        return .run { send in
+          do throws(OpenCodeClientError) {
+            let answer = try await openCodeClient.generate(server, sessionID, prompt)
+            await send(.sideQuestionFinished(sessionID: sessionID, id: id, .success(answer)))
+          } catch {
+            guard !Task.isCancelled else { return }
+            AppLog.network.notice("Couldn’t answer a side question: \(error.logSummary)")
+            await send(.sideQuestionFinished(sessionID: sessionID, id: id, .failure(error)))
+          }
+        }
+        .cancellable(id: SessionFeature.CancelID.sideQuestion(id), cancelInFlight: true)
+      case let .cancelSideQuestion(id):
+        return .cancel(id: SessionFeature.CancelID.sideQuestion(id))
       case .callRequested:
         return startCallOnTop(&state)
       case let .togglePin(sessionID):

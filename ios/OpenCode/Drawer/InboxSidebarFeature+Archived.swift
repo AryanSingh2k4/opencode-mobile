@@ -1,17 +1,17 @@
 import ComposableArchitecture
 import Foundation
 
-/// The Inbox Sidebar's Archived page (as desktop's Archived list and
+/// The drawer's Archived page (as desktop's Archived list and
 /// Android's Archived page): the server's archived root sessions, newest
-/// first, 50 a page, searched on the server. Its row under Catch Up shows
-/// while there are any. A session opens from it as any session does;
+/// first, 50 a page, searched on the server. Its row at the end of the list
+/// shows while there are any. A session opens from it as any session does;
 /// swiping is Unarchive or Delete.
 nonisolated struct ArchivedSessions: Equatable, Sendable {
   /// Archived roots as far as read, newest first. Nil until the first page
   /// lands: a failed first read is never an empty list.
   var sessions: [OpenCodeSession]?
   var page = SessionPageCursor()
-  /// The page is pushed over the inbox.
+  /// The page is pushed over the drawer.
   var isShown = false
   /// The page's search field, as typed.
   var query = ""
@@ -73,15 +73,16 @@ extension InboxSidebarFeature {
   func reduceArchived(into state: inout State, action: ArchivedAction) -> Effect<Action> {
     switch action {
     case .listRequested:
-      guard !state.status.archived.isShown else { return .none }
+      guard !state.status.archived.isShown, !state.status.archived.page.isLoading else { return .none }
       return readArchivedList(&state)
 
     case let .pageShown(shown):
       guard state.status.archived.isShown != shown else { return .none }
       state.status.archived.isShown = shown
       if shown {
-        // The row only shows once a read landed; a later failure keeps it.
-        guard state.status.archived.sessions == nil, !state.status.archived.page.isLoading else { return .none }
+        // Refresh the first page when opening so stale cached rows catch up
+        // without wiping existing rows during reload (or on failure).
+        guard !state.status.archived.page.isLoading else { return .none }
         return readArchivedList(&state)
       }
       state.status.archived.query = ""
@@ -190,7 +191,7 @@ extension InboxSidebarFeature {
         return .none
       }
       AppLog.network.notice("Unarchive failed: \(error.logSummary)")
-      return failed(&state, "Couldn’t unarchive “\(session.title)”. \(error.message)")
+      return failed(&state, Self.errorMessage("Couldn’t unarchive “\(session.title)”", for: error))
     }
   }
 
@@ -278,7 +279,7 @@ extension InboxSidebarFeature {
 }
 
 extension HomeFeature {
-  /// The server unarchived it: back in the inbox at once, at the top as the
+  /// The server unarchived it: back in the drawer at once, at the top as the
   /// server's `time.updated` puts it, until the next snapshot decides.
   func unarchiveConfirmed(_ state: inout State, session: OpenCodeSession) -> Effect<Action> {
     let restoredAt = max(session.updatedAt, now)
@@ -313,7 +314,7 @@ extension HomeFeature.State {
 
   /// The Archived page's rows: the archived sessions read so far (or those
   /// matching its search, the server's matches among them), newest first,
-  /// less any being unarchived or deleted, or back in the inbox.
+  /// less any being unarchived or deleted, or back in the drawer.
   func inboxSidebarArchivedRows() -> [InboxSidebarRow] {
     let archived = inboxSidebarStatus.archived
     let query = archived.trimmedQuery
@@ -330,29 +331,39 @@ extension HomeFeature.State {
     return archivedRows(listed)
   }
 
-  /// The Archived row's count, "+" while there are more to read; nil while
-  /// the server has none (or none are known yet), so the row stays away.
-  var inboxSidebarArchivedCount: String? {
-    let archived = inboxSidebarStatus.archived
-    let count = archivedRows(archived.sessions ?? []).count
-    guard count > 0 else { return nil }
-    return archived.page.next == nil ? "\(count)" : "\(count)+"
+  /// IDs of non-archived sessions currently in Home's list.
+  private var liveSessionIDs: Set<String> {
+    Set(sessions.lazy.filter { !$0.isArchived }.map(\.id))
+  }
+
+  /// Whether a listed archived session is still visible as archived.
+  private func isVisibleArchivedSession(_ session: OpenCodeSession, liveIDs: Set<String>) -> Bool {
+    !inboxSidebarStatus.archived.unarchivingIDs.contains(session.id)
+      && !recentlyDeletedIDs.contains(session.id)
+      && !liveIDs.contains(session.id)
+  }
+
+  /// True once the first archived page has loaded and still holds at least one
+  /// visible archived session.
+  var hasArchivedSessions: Bool {
+    guard let listed = inboxSidebarStatus.archived.sessions, !listed.isEmpty else { return false }
+    let live = liveSessionIDs
+    return listed.contains { isVisibleArchivedSession($0, liveIDs: live) }
   }
 
   private func archivedRows(_ listed: [OpenCodeSession]) -> [InboxSidebarRow] {
-    let archived = inboxSidebarStatus.archived
-    let live = Set(sessions.lazy.filter { !$0.isArchived }.map(\.id))
+    let live = liveSessionIDs
+    let projectLookup = OpenCodeProject.Lookup(projects)
     var seen = Set<String>()
     return listed.compactMap { session in
-      guard !archived.unarchivingIDs.contains(session.id), !recentlyDeletedIDs.contains(session.id),
-            !live.contains(session.id), seen.insert(session.id).inserted else { return nil }
-      let project = OpenCodeProject.resolved(for: session, in: projects).name
+      guard isVisibleArchivedSession(session, liveIDs: live),
+            seen.insert(session.id).inserted else { return nil }
+      let resolved = projectLookup.resolved(for: session)
+      let project = resolved.name
       return InboxSidebarRow(
         id: session.id,
         title: session.title,
-        project: project.isEmpty ? nil : project,
-        line: .none,
-        unread: false,
+        resolvedProject: project.isEmpty ? nil : resolved,
         updatedAt: session.updatedAt
       )
     }

@@ -139,6 +139,8 @@ data class AutocompleteItem(
         @Serializable @SerialName("empty") data class Empty(val query: String) : Payload
     }
 
+    val isFolder: Boolean get() = payload is Payload.File && payload.file.isFolder
+
     val isSelectable: Boolean get() = kind != Kind.Empty
 
     /** The text token placed in `draft` when this item is chosen as an inline chip. */
@@ -154,7 +156,11 @@ data class AutocompleteItem(
         get() = when (kind) {
             Kind.Skill -> localized(R.string.composer_autocomplete_skill_description, title)
             Kind.Agent -> localized(R.string.composer_autocomplete_subagent_description, title)
-            Kind.File -> localized(R.string.composer_autocomplete_file_description, title, label)
+            Kind.File -> if (isFolder) {
+                localized(R.string.composer_autocomplete_folder_description, title)
+            } else {
+                localized(R.string.composer_autocomplete_file_description, title, label)
+            }
             Kind.Session -> localized(R.string.composer_autocomplete_session_description, title, label)
             Kind.Command -> {
                 // A command without a description shows the word “Command” as its label; it isn't read twice.
@@ -183,7 +189,9 @@ data class AutocompleteItem(
         }
 
         fun file(file: OpenCodeAutocompleteFile) = AutocompleteItem(
-            id = "file:${file.relativePath}", kind = Kind.File, title = file.name, label = file.folder,
+            id = "file:${file.relativePath}", kind = Kind.File,
+            title = if (file.isFolder) file.relativePath else file.name,
+            label = if (file.isFolder) "" else file.folder,
             searchText = file.relativePath, payload = Payload.File(file),
         )
 
@@ -214,12 +222,16 @@ const val sideQuestionCommand = "btw"
 /** `/connect`: the app opens Settings › Connections itself, so it is never sent. */
 const val connectCommand = "connect"
 
-/** The app's own `/btw` and `/connect`, then the server's commands. */
+/** `/compact` uses the session's Compact action. */
+const val compactCommand = "compact"
+
+/** The app's own `/btw`, `/connect` and `/compact`, then the server's commands. */
 fun List<OpenCodeAutocompleteCommand>.withAppCommands(): List<OpenCodeAutocompleteCommand> =
     listOf(
         OpenCodeAutocompleteCommand(sideQuestionCommand, localized(R.string.composer_autocomplete_btw)),
         OpenCodeAutocompleteCommand(connectCommand, localized(R.string.composer_autocomplete_connect)),
-    ) + filter { it.name != sideQuestionCommand && !it.name.equals(connectCommand, ignoreCase = true) }
+        firstOrNull { it.name == compactCommand } ?: OpenCodeAutocompleteCommand(compactCommand),
+    ) + filter { it.name != sideQuestionCommand && !it.name.equals(connectCommand, ignoreCase = true) && it.name != compactCommand }
 
 /** Whether [text] starts with `/connect`: alone, or followed by whitespace. */
 fun isConnectText(text: String): Boolean =
@@ -300,7 +312,6 @@ data class AutocompleteTrigger(
                 if (body.none { it.isWhitespace() || it == '/' }) {
                     return AutocompleteTrigger(Mode.Command, body, "slash:0", 0, limit)
                 }
-                return null
             }
 
             // 2. `@` at a word start with no whitespace or second `@` after it. An open mention
@@ -443,6 +454,8 @@ object AutocompleteFuzzy {
         return scored.map { it.item }
     }
 
+    const val fileLimit = 50
+
     /** Builds the ordered row list for `mode` and `query` matching `model.js` `rowsFor`/`displayRows`. */
     fun displayRows(
         mode: AutocompleteTrigger.Mode,
@@ -452,14 +465,14 @@ object AutocompleteFuzzy {
         files: List<OpenCodeAutocompleteFile>,
         commands: List<OpenCodeAutocompleteCommand>,
         sessions: List<OpenCodeAutocompleteSession> = emptyList(),
-        limit: Int = 8,
+        filesAnswerQuery: Boolean = true,
     ): List<AutocompleteItem> {
-        val rows = fixedRows(mode, query, skills, agents, files, commands, limit)
+        val rows = fixedRows(mode, query, skills, agents, files, commands, filesAnswerQuery)
         if (mode != AutocompleteTrigger.Mode.Mention) return rows
         // Sessions come already title-matched (`OpenCodeAutocompleteSession.matches`).
         // Like desktop (`editor/interaction.ts`), only session titles hold spaces,
         // and sessions sit after skills and subagents, before files.
-        val sessionRows = sessions.map(AutocompleteItem::session)
+        val sessionRows = sessions.map(AutocompleteItem::session).distinctBy { it.id }
         if (query.any { it.isWhitespace() }) return sessionRows
         if (sessionRows.isEmpty()) return rows
         if (rows.firstOrNull()?.kind == AutocompleteItem.Kind.Empty) return sessionRows
@@ -474,37 +487,30 @@ object AutocompleteFuzzy {
         agents: List<OpenCodeAutocompleteAgent>,
         files: List<OpenCodeAutocompleteFile>,
         commands: List<OpenCodeAutocompleteCommand>,
-        limit: Int,
+        filesAnswerQuery: Boolean,
     ): List<AutocompleteItem> {
+        val fileRows = if (mode == AutocompleteTrigger.Mode.Mention) files.map(AutocompleteItem::file) else emptyList()
         val pool: List<AutocompleteItem> = when (mode) {
             // Still loading: the list opens once, with every command.
             AutocompleteTrigger.Mode.Command -> (if (commands.isEmpty()) commands else commands.withAppCommands()).map(AutocompleteItem::command)
             AutocompleteTrigger.Mode.Mention ->
                 skills.map(AutocompleteItem::skill) +
                     agents.filter { !it.hidden && it.mode != "primary" }.map(AutocompleteItem::agent) +
-                    files.map(AutocompleteItem::file)
-        }
+                    fileRows
+        }.distinctBy { it.id }
 
-        val matched: List<AutocompleteItem> = if (query.isEmpty()) {
-            pool.take(limit)
-        } else {
-            val filtered = results(pool, query)
-            if (filtered.isEmpty()) {
-                listOf(AutocompleteItem.empty(query))
-            } else {
-                val fileMatches = if (mode == AutocompleteTrigger.Mode.Mention) files.map(AutocompleteItem::file) else emptyList()
-                val combined = filtered.take(limit).toMutableList()
-                // A file `/api/fs/find` matched on the server stays even if its fuzzy score is low.
-                if (mode == AutocompleteTrigger.Mode.Mention && fileMatches.isNotEmpty()) {
-                    for (fileItem in fileMatches) {
-                        if (combined.none { it.id == fileItem.id } && combined.size < limit) combined += fileItem
-                    }
-                }
-                combined
-            }
-        }
         // In `bottom` order, index 0 is the best match and sits nearest the composer.
-        return matched
+        if (query.isEmpty()) return cappingFiles(pool)
+        val filtered = results(pool, query)
+        // A file `/api/fs/find` matched on the server stays even if its fuzzy score is low.
+        val matched = if (filesAnswerQuery) (filtered + fileRows).distinctBy { it.id } else filtered
+        if (matched.isEmpty()) return listOf(AutocompleteItem.empty(query))
+        return cappingFiles(matched)
+    }
+
+    private fun cappingFiles(rows: List<AutocompleteItem>): List<AutocompleteItem> {
+        var files = 0
+        return rows.filter { it.kind != AutocompleteItem.Kind.File || ++files <= fileLimit }
     }
 }
 
@@ -624,7 +630,7 @@ sealed interface ComposerAutocompleteDraftResolution {
         private val windowsDrivePath = Regex("^[A-Za-z]:[\\\\/]")
 
         /** `file://` and the percent-encoded absolute path; a Windows drive path becomes `file:///C:/…`. */
-        internal fun fileURI(path: String): String {
+        fun fileURI(path: String): String {
             val absolute = when {
                 windowsDrivePath.containsMatchIn(path) -> "/" + path.replace('\\', '/')
                 path.startsWith("/") -> path

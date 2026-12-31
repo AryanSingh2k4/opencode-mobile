@@ -27,6 +27,7 @@ extension SessionFeature {
     var mentions: OpenCodeAutocompleteMentions?
     /// Chosen autocomplete chips carried with the prompt for edit/restore.
     var chips: [ComposerAutocompleteChip] = []
+    var quotes: [ComposerQuote] = []
   }
 
   /// Sends, failed sends, run errors, and undo.
@@ -100,7 +101,6 @@ extension SessionFeature {
       removeFailedSend(id, from: &state)
       let cache = publishCache(state)
       returnToComposer(failed.pending, in: &state)
-      // The sends that waited behind it go on.
       if state.hasMovingLocalPrompt { state.isAwaitingReply = true }
       return cache
 
@@ -261,6 +261,7 @@ extension SessionFeature {
     delivery: OpenCodeDelivery,
     isDeferred: Bool = false,
     keepsDictation: Bool = false,
+    voice: OpenCodeOutgoingAttachment? = nil,
     in state: inout State
   ) -> Effect<Action> {
     state.dictationSendPending = false
@@ -276,19 +277,43 @@ extension SessionFeature {
     // Both delivery modes are admitted to the inbox. Steering promotes at
     // the next step; an explicit queue waits until the response completes.
     let typed = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    let rawDraft = state.draft
+    let sideQuestionToken = "/" + OpenCodeAutocompleteCommand.sideQuestion.name
+    // Quoting a reply puts it at the top of the draft, ahead of `/btw`.
+    let (leadingQuote, words) = MarkdownQuote.splitLeading(typed)
+    let builtin = TypedSlashCommand(parsing: words)
+    let isSideQuestion = builtin?.target == .builtin(.sideQuestion)
+    let question = builtin?.arguments ?? ""
+    let rawDraft = isSideQuestion ? leadingQuote + question : state.draft
+    let content = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
     // A shared location rides at the top of the text, where the agent
     // reads it and the transcript turns it into a card.
-    let text = state.pendingLocation?.prompt(with: typed) ?? typed
-    let attachments = state.pendingAttachments
+    let text = state.pendingLocation?.prompt(with: content) ?? content
+    // Check again after finalization or waiting for an upload. A model
+    // switch or an edit while waiting falls back to the displayed words.
+    var attachments = state.pendingAttachments
+    if voice != nil || attachments.contains(where: { $0.voiceTranscript != nil }) {
+      let recording = voice ?? attachments.first { $0.voiceTranscript != nil }
+      attachments.removeAll { $0.voiceTranscript != nil }
+      if isDeferred, state.sendVoiceAsAudio, state.currentModelReads("audio"),
+         let recording, let suffix = recording.voiceTranscript, suffix.isEmpty || typed.hasSuffix(suffix) {
+        attachments.append(recording)
+      }
+    }
     let files = state.pendingFiles
-    guard state.hasPromptContent else {
+    let quotes = state.pendingQuotes
+    guard !text.isEmpty || !attachments.isEmpty || !files.isEmpty || !quotes.isEmpty else {
+      if isSideQuestion { haptics.play(.error) }
       forgetSharedSend(&state)
       return .none
     }
     if state.session == nil, state.draftProject == nil {
       forgetSharedSend(&state)
       state.openProjectPicker()
+      return .none
+    }
+    if isSideQuestion, state.session == nil {
+      forgetSharedSend(&state)
+      haptics.play(.error)
       return .none
     }
     guard !files.contains(where: \.isFailed) else {
@@ -300,6 +325,7 @@ extension SessionFeature {
     if files.contains(where: \.isUploading) {
       // The message goes as soon as the last upload lands.
       if !isDeferred { haptics.play(.tap) }
+      if attachments != state.pendingAttachments { state.pendingAttachments = attachments }
       state.sendAfterUploads = delivery
       return .none
     }
@@ -311,12 +337,21 @@ extension SessionFeature {
     let stopDictating = keepsDictation ? .none : stopDictation(&state)
     state.dictationError = nil
     let savedDraft = state.draftState
-    let sentChips = state.autocomplete.chips
-    let autocompleteResolution = !sentChips.isEmpty
-      ? ComposerAutocompleteDraftResolution.resolve(draft: rawDraft, sentPromptText: text, chips: sentChips)
+    let sentChips = state.autocomplete.chips.filter { !isSideQuestion || $0.item.kind != .command }
+    let promptText = isSideQuestion ? Self.sideQuestionInstructions + "\n\n" + text : text
+    // The command route carries no attachments, quotes or location, and a
+    // share must keep its ID: typed text with those still goes as a message.
+    let typedCommands = !isSideQuestion && attachments.isEmpty && files.isEmpty && quotes.isEmpty
+      && state.pendingLocation == nil && state.sharedMessageID == nil
+      ? state.autocomplete.commands : []
+    let autocompleteResolution = !sentChips.isEmpty || !typedCommands.isEmpty
+      ? ComposerAutocompleteDraftResolution.resolve(
+        draft: rawDraft, sentPromptText: promptText, chips: sentChips, commands: typedCommands
+      )
       : nil
     state.autocomplete.clearForSend()
     state.draftState = .init()
+    state.sentSideQuestion = isSideQuestion
     if case let .command(cmd) = autocompleteResolution {
       state.sharedMessageID = nil
       let existingSessionID = state.session?.id
@@ -330,6 +365,11 @@ extension SessionFeature {
       let cancelRevert = state.settleRevertForNewPrompt()
       state.noteOwnSend()
       state.supersedeRunWork()
+      // A queued command waits behind the run, which its picks mustn't switch.
+      let waitsBehindRun = state.isRunning && delivery == .queue
+      let agent = waitsBehindRun ? nil : state.waitingAgent
+      if let agent { state.startAgentSwitch(agent) }
+      let model = waitsBehindRun ? nil : state.sendModel
       let windowReset = state.browsingWindowStartID != nil ? scheduleWindowReset(state) : .none
       state.browsingWindowStartID = nil
       state.isAwaitingReply = true
@@ -353,6 +393,26 @@ extension SessionFeature {
             } else {
               return
             }
+            if let agent {
+              do throws(OpenCodeClientError) {
+                try await openCodeClient.switchAgent(server, sessionID, agent)
+              } catch {
+                var error = error
+                if !error.isLocationMissing { error.message = "Couldn’t switch agent: \(error.message)" }
+                throw error
+              }
+              await send(.agentApplied(sessionID: sessionID, agent))
+            }
+            if let model {
+              do throws(OpenCodeClientError) {
+                try await openCodeClient.switchModel(server, sessionID, model)
+              } catch {
+                var error = error
+                if !error.isLocationMissing { error.message = "Couldn’t switch model: \(error.message)" }
+                throw error
+              }
+              await send(.modelApplied(sessionID: sessionID, model))
+            }
             try await openCodeClient.sendCommand(
               server,
               sessionID,
@@ -375,15 +435,32 @@ extension SessionFeature {
         .cancellable(id: CancelID.autocompleteCommand, cancelInFlight: true)
       )
     }
-    let messageID = state.sharedMessageID ?? serverID.messageID()
-    state.sharedMessageID = nil
     var mentions: OpenCodeAutocompleteMentions?
-    var sentText = text
+    var sentText = promptText
     if case let .prompt(augmentation) = autocompleteResolution {
       if !augmentation.mentions.isEmpty { mentions = augmentation.mentions }
       // Session chips go as `@session:<id>`, as desktop sends them.
       if let rewritten = augmentation.text { sentText = rewritten }
     }
+    if isSideQuestion, let sessionID = state.session?.id {
+      forgetSharedSend(&state)
+      // A one-shot answer can't call a tool to open uploaded paths, so they
+      // go as file inputs.
+      let uploaded = files.compactMap(\.reference).map {
+        OpenCodeFileMention(uri: ComposerAutocompleteDraftResolution.fileURL(serverPath: $0.path).absoluteString, name: $0.name)
+      }
+      var context = mentions ?? OpenCodeAutocompleteMentions()
+      context.files = uploaded + context.files
+      let title = question.nonEmpty ?? attachments.first?.name ?? files.first?.name ?? sideQuestionToken
+      let prompt = OpenCodeGeneration(text: sentText, attachments: attachments, mentions: context, quotes: quotes.map(\.quote))
+      return .merge(
+        stopDictating,
+        .cancel(id: CancelID.autocompleteAutoRun),
+        askSideQuestion(title, prompt: prompt, sessionID: sessionID, in: &state)
+      )
+    }
+    let messageID = state.sharedMessageID ?? serverID.messageID()
+    state.sharedMessageID = nil
     // Their titles are known: the sent bubble's chips show them at once.
     for case let .session(session) in sentChips.map(\.item.payload) where state.sessionLinks[session.id] == nil {
       state.sessionLinks[session.id] = .session(title: session.title, parentID: nil)
@@ -400,6 +477,7 @@ extension SessionFeature {
         page: nil,
         mentions: mentions,
         chips: sentChips,
+        quotes: quotes,
         isRetry: false,
         in: &state
       )
@@ -491,6 +569,7 @@ extension SessionFeature {
     page: PageShareRequest? = nil,
     mentions: OpenCodeAutocompleteMentions? = nil,
     chips: [ComposerAutocompleteChip] = [],
+    quotes: [ComposerQuote] = [],
     isRetry: Bool,
     in state: inout State
   ) -> Effect<Action> {
@@ -511,7 +590,7 @@ extension SessionFeature {
     // The composer's model as it is now, even for a retry: a pick made
     // since the send failed goes with it.
     let model = state.sendModel
-    let agent = experimentalFeatures(.agentSelection) ? state.sendAgent : nil
+    let agent = state.waitingAgent
     // Every send before the session exists goes to the one its first send creates.
     let lane: PromptOutbox.Lane
     if let session = state.session {
@@ -529,11 +608,8 @@ extension SessionFeature {
     // the rows they were reading in this same update, not one frame into
     // the list's glide back.
     if !isRetry { state.browsingWindowStartID = nil }
-    // Behind a failed or stopped send nothing goes until the reader acts, so
-    // nothing is working; a retry is what lets the lane go again.
-    if isRetry || !promptOutbox.isHeld(lane, serverKey: state.server.persistenceID) {
-      state.isAwaitingReply = true
-    }
+    // Failed or stopped sends never block later sends, so every send moves immediately.
+    state.isAwaitingReply = true
     state.nextPromptRequestEpoch += 1
     let requestEpoch = state.nextPromptRequestEpoch
     state.promptStates[messageID] = .init(requestEpoch: requestEpoch)
@@ -541,10 +617,10 @@ extension SessionFeature {
     let pending = PendingPrompt(
       messageID: messageID, text: text, attachments: attachments, files: files,
       wasRunning: wasRunning, delivery: delivery, requestEpoch: requestEpoch, model: model, agent: agent, page: page,
-      mentions: mentions, chips: chips
+      mentions: mentions, chips: chips, quotes: quotes
     )
     if wasRunning {
-      enqueueRunningPrompt(pending, isRetry: isRetry, in: &state)
+      enqueueRunningPrompt(pending, in: &state)
       state.sentDeliveries[messageID] = delivery
       if delivery == .queue, let model { state.queuedPicks[messageID] = model }
       if delivery == .queue, let agent { state.queuedAgentPicks[messageID] = agent }
@@ -555,10 +631,10 @@ extension SessionFeature {
         state.sendGeneration += 1
       }
     } else if isRetry, Self.containsMessage(messageID, in: state.items) {
-      // A retried bubble keeps its place, ahead of the sends that waited behind it.
+      // A retried bubble keeps its existing row in an idle session.
     } else {
-      let previousFirstID = wasBrowsing ? nil : state.visibleItems.first?.id
-      let rows = Self.promptRows(messageID: messageID, text: text, images: localImages(for: attachments, messageID: messageID), attachments: attachments, files: files)
+      let previousFirstID = wasBrowsing ? nil : state.firstVisibleItemID
+      let rows = Self.promptRows(messageID: messageID, text: text, images: localImages(for: attachments, messageID: messageID), attachments: attachments, files: files, quotes: quotes)
       state.items.append(contentsOf: rows)
       state.retainRenderedWindowStart(previousFirstID: previousFirstID)
       if !isRetry, let last = rows.last {
@@ -570,6 +646,7 @@ extension SessionFeature {
     if !pending.waitsBehindRun {
       state.queuedPicks[messageID] = nil
       state.queuedAgentPicks[messageID] = nil
+      if let agent { state.startAgentSwitch(agent) }
     }
     let backgroundKey = delivery == .steer ? claimAutoBackground(for: messageID, in: &state) : nil
     // A New Session the share sheet may already have made is the one this creates.
@@ -680,7 +757,7 @@ extension SessionFeature {
       for await status in statuses {
         switch status {
         case let .backgroundMoved(sessionID, key, error):
-          await send(.moveToBackgroundFinished(sessionID: sessionID, key: key, error, isAutomatic: true))
+          await send(.moveToBackgroundFinished(sessionID: sessionID, key: key, error))
         case let .updateFailed(sessionID, restoring, error):
           await send(.pendingInputUpdateFailed(sessionID: sessionID, inputID: messageID, restoring: restoring, error))
         case let .settled(outcome, current):

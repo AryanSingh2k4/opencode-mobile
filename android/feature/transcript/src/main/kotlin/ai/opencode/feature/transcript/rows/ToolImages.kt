@@ -1,12 +1,17 @@
 package ai.opencode.feature.transcript.rows
 
+import ai.opencode.core.sharing.ExperimentalFeature
+import ai.opencode.core.sharing.experimental
+import ai.opencode.core.sharing.shared
 import ai.opencode.feature.media.AgentImageRowAnchor
 import ai.opencode.feature.media.CachedImage
+import ai.opencode.feature.media.MediaCarouselStrip
 import ai.opencode.feature.media.MediaReferenceResolver
 import ai.opencode.feature.transcript.user.ToolImageMosaicTile
 import ai.opencode.server.model.OpenCodeImageAttachment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
@@ -28,9 +33,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Every image a tool read, whole and in order, so it can be read without opening it: justified rows
- * ([JustifiedImageRows]) where each row's images share a height and together fill the width,
- * nothing cropped or hidden. Tapping one opens them all in the gallery, at [onPreview]'s ID.
+ * The images a tool read, whole and in order, so they can be read without opening them: justified
+ * rows ([JustifiedImageRows]) where each row's images share a height and together fill the width,
+ * nothing cropped. At most [ToolImageMosaic.MAX_VISIBLE_TILES] show, the last with a +N badge for
+ * the rest. Tapping one opens them all in the gallery, at [onPreview]'s ID.
  */
 @Composable
 fun ToolImageMosaic(images: List<OpenCodeImageAttachment>, modifier: Modifier = Modifier, onPreview: (String) -> Unit) {
@@ -40,30 +46,55 @@ fun ToolImageMosaic(images: List<OpenCodeImageAttachment>, modifier: Modifier = 
     val loadedAspects = remember { mutableStateMapOf<String, Float>() }
     // The row's place in the transcript, to say its height is about to change.
     val row = remember { AgentImageRowAnchor() }
-    val decoded by produceState(images.map { CachedImage.cachedThumbnail(it.id, it.mediaHash) }, images) {
-        value = withContext(Dispatchers.Default) { images.map(MediaReferenceResolver::thumbnail) }
+    val carouselStored by remember { shared(experimental(ExperimentalFeature.mediaCarousel)) }.flow.collectAsState()
+    val carousel = images.size > 1 && ExperimentalFeature.mediaCarousel.isActive(carouselStored)
+    // Several images decode as smaller tiles, so a long run of screenshots fits the cache.
+    val mosaic = images.size > 1
+    val visible = if (carousel) images else images.take(ToolImageMosaic.visibleCount(images.size))
+    val decoded by produceState(visible.map { CachedImage.cachedThumbnail(it.id, it.mediaHash, mosaic) }, images, carousel) {
+        value = withContext(Dispatchers.Default) { visible.map { MediaReferenceResolver.thumbnail(it, mosaic) } }
     }
-    val aspects = ToolImageMosaic.aspects(images, decoded.map { it?.let { image -> IntSize(image.width, image.height) } }, loadedAspects)
+    val sizes = visible.mapIndexed { index, attachment ->
+        decoded.getOrNull(index)?.let { IntSize(it.width, it.height) }
+            ?: MediaReferenceResolver.cachedSize(attachment.mediaHash)?.let { IntSize(it.width.roundToInt(), it.height.roundToInt()) }
+    }
+    val aspects = ToolImageMosaic.aspects(visible, sizes, loadedAspects)
     AgentImageRowAnchor.Placement(row)
-    JustifiedImagesLayout(aspects, modifier.semantics { testTag = "tool-image-mosaic" }) {
-        images.forEachIndexed { index, attachment ->
-            key(attachment.id) {
-                ToolImageMosaicTile(
-                    attachment, decoded.getOrNull(index), index, images.size, onPreview,
-                    onLoad = { size ->
-                        val change = ToolImageMosaic.change(size, loadedAspects[attachment.id], aspects.getOrElse(index) { 1f })
-                        // A new shape marks the row revised first, so the list eases it, or lands
-                        // it with the offset compensated above the reader.
-                        if (change.revisesRow) row.revised()
-                        change.record?.let { loadedAspects[attachment.id] = it }
-                    },
-                )
-            }
+    val tile: @Composable (Int) -> Unit = { index ->
+        val attachment = visible[index]
+        val isLast = index == visible.lastIndex
+        key(attachment.id) {
+            ToolImageMosaicTile(
+                attachment, decoded.getOrNull(index), index, images.size, onPreview,
+                mosaic = mosaic,
+                // The badged tile stands in for the hidden images when the viewer closes on one.
+                mediaIDs = if (isLast) images.drop(index).map { it.id } else listOf(attachment.id),
+                onLoad = { size ->
+                    val change = ToolImageMosaic.change(size, loadedAspects[attachment.id], aspects.getOrElse(index) { 1f })
+                    // A new shape marks the row revised first, so the list eases it, or lands
+                    // it with the offset compensated above the reader.
+                    if (change.revisesRow && !carousel) row.revised()
+                    change.record?.let { loadedAspects[attachment.id] = it }
+                },
+                fillsCard = carousel,
+            )
         }
+    }
+    if (carousel) {
+        MediaCarouselStrip(aspects, visible.map { it.id }, modifier.semantics { testTag = "tool-image-mosaic" }) { index -> tile(index) }
+        return
+    }
+    JustifiedImagesLayout(aspects, modifier.semantics { testTag = "tool-image-mosaic" }) {
+        for (index in visible.indices) tile(index)
     }
 }
 
 object ToolImageMosaic {
+    /** The most tiles one mosaic shows; the gallery still opens on every image. */
+    const val MAX_VISIBLE_TILES = 12
+
+    /** How many of [total] images get a tile. */
+    fun visibleCount(total: Int, limit: Int = MAX_VISIBLE_TILES): Int = minOf(total, limit)
     /** What a tile's loaded image changes: the shape to remember (null when known), and whether the row's height may change. */
     data class Change(val record: Float?, val revisesRow: Boolean)
 
@@ -109,7 +140,7 @@ fun JustifiedImagesLayout(
         }
         val height = (rows.height * density).roundToInt()
         layout(width.roundToInt(), height.coerceIn(constraints.minHeight, max(constraints.minHeight, constraints.maxHeight))) {
-            for ((placeable, frame) in placeables) placeable.place((frame.left * density).roundToInt(), (frame.top * density).roundToInt())
+            for ((placeable, frame) in placeables) placeable.placeRelative((frame.left * density).roundToInt(), (frame.top * density).roundToInt())
         }
     }
 }

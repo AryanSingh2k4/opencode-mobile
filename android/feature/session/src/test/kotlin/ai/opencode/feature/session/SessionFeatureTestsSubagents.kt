@@ -64,6 +64,23 @@ class SessionFeatureTestsSubagents {
         return condition()
     }
 
+    /** A subagent's session takes no prompts: Send keeps the draft and posts nothing. */
+    @Test fun aSubagentSessionSendsNoPrompt() = sessionTest { h ->
+        val posts = LockIsolated(emptyList<String>())
+        val session = testSession(id = "ses_child", parentID = "ses_parent", agent = "explore")
+        val state = h.makeState(session = session).withDraft("Also check iOS")
+        val store = h.store(state) {
+            this[OpenCodeClient] = this[OpenCodeClient].copy(sendPrompt = { _, _, _, _, _, messageID, _ -> posts.append(messageID) })
+        }
+        assertFalse(store.state.canSendPrompt)
+        store.send(Action.SendTapped)
+        settleEffects()
+        assertEquals("Also check iOS", store.state.draft)
+        assertTrue(store.state.optimisticPromptIDs.isEmpty())
+        assertEquals(emptyList<String>(), posts.value)
+        store.finish()
+    }
+
     /**
      * A queued message stays parked after Stop: once the server says nothing
      * runs, it no longer holds Working up.
@@ -218,9 +235,13 @@ class SessionFeatureTestsSubagents {
                 .withRequestArrivalsAreLive(true)
         }
         assertEquals(permission.id, store.state.dockRequestID)
-        store.send(Action.permissionReplyTapped(permission.id, OpenCodePermissionReply.Once)) { it.withRespondingRequestIDs(setOf(permission.id)) }
+        store.send(Action.permissionReplyTapped(permission.id, OpenCodePermissionReply.Once)) {
+            it.withRespondingRequestIDs(setOf(permission.id))
+                .updateRequestDock { dock -> dock.copy(sendingApprovals = mapOf(permission.id to OpenCodePermissionReply.Once)) }
+        }
         store.receive(Action.requestResponseFinished(sessionID = "ses_child", requestID = permission.id, error = null)) {
             it.withRespondingRequestIDs(emptySet())
+                .updateRequestDock { dock -> dock.copy(sendingApprovals = emptyMap()) }
                 .withCompletedRequestIDs(setOf(permission.id))
                 .withPermissionRequests(emptyList())
                 .withParkedComposer(null)

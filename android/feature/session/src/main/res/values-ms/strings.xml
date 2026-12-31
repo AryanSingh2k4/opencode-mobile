@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">Tunjukkan keluaran shell</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">Tunjukkan matlamat</string>
+    <string name="session_goal_capsule">Matlamat</string>
     <string name="session_goal_following">Mengikuti matlamat</string>
     <string name="session_goal_paused">Matlamat dijeda</string>
     <string name="session_goal_reached">Matlamat dicapai</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">Belum dibaca</string>
     <string name="session_mute">Senyapkan</string>
     <string name="session_muted">Disenyapkan</string>
+    <string name="session_open_at_launch">Buka semasa dilancarkan</string>
     <string name="session_compact">Padat</string>
     <string name="session_fork">Cabang</string>
     <string name="session_toggle_on_description">Dihidupkan</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">Buka foto dalam skrin penuh</string>
     <string name="session_attachment_image_description">Lampiran imej %1$d</string>
     <string name="session_attachment_video_description">Lampiran video %1$d</string>
+    <string name="session_attachment_video_file_description">Lampiran video %1$s</string>
+    <string name="session_attachment_open_video_label">Mainkan video dalam skrin penuh</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">Jawapan sendiri</string>
     <string name="session_answer_own_type_label">Taip atau imlakkan jawapan sendiri</string>
@@ -136,6 +140,7 @@
     <string name="session_message_placeholder">Mesej</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">Kembali ke sesi utama</string>
+    <string name="session_subagent_main_session">Sesi utama</string>
     <string name="session_header_open_from_catch_up_label">Buka sesi dan keluar daripada ikuti perkembangan</string>
     <string name="session_header_show_details_label">Tunjukkan butiran sesi</string>
     <string name="session_header_idle_description">Melahu</string>
@@ -164,9 +169,8 @@
     <string name="session_shell_load_earlier">Muatkan yang terdahulu</string>
     <string name="session_shell_output_unavailable_title">Output tidak tersedia</string>
     <string name="session_shell_output_unavailable_message">Pelayan tidak lagi menyimpan output shell ini.</string>
-    <string name="session_shell_no_output_yet_title">Belum ada output</string>
     <string name="session_shell_no_output_title">Tiada output</string>
-    <string name="session_shell_no_output_yet_message">Output muncul di sini apabila arahan menghasilkannya.</string>
+    <string name="session_shell_waiting_for_output">Menunggu output…</string>
     <string name="session_shell_status_stopping">Menghentikan…</string>
     <string name="session_shell_status_unavailable">Tidak tersedia</string>
     <string name="session_shell_status_interrupted">Terganggu</string>
@@ -213,6 +217,9 @@
     <plurals name="session_background_work_script_count">
         <item quantity="other">%1$d skrip</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="other">%1$d latar belakang</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">%1$ds</string>
     <string name="session_background_work_elapsed_minutes">%1$dm %2$ss</string>
@@ -231,6 +238,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">Menyambung semula ke %1$s…</string>
+    <string name="session_call_reconnecting">Menyambung semula…</string>
     <string name="session_server_connect_failed">Tidak dapat menyambung ke %1$s</string>
     <string name="session_server_sign_in_failed">Tidak dapat log masuk ke %1$s</string>
     <string name="session_server_pair_again">Gandingkan semula</string>
@@ -260,6 +268,7 @@
     <string name="session_undo_message_failed">Tidak dapat mengundur mesej: %1$s</string>
     <string name="session_revert_failed">Tidak dapat mengembalikan</string>
     <string name="session_revert_failed_details">Tidak dapat mengembalikan: %1$s</string>
+    <string name="session_request_reply_refused">Pelayan menolak balasan ini</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">Tidak dapat menukar nama sesi</string>
@@ -295,6 +304,9 @@
     <string name="session_starter_project_purpose">Apa fungsi projek ini?</string>
     <string name="session_starter_code_tour">Terangkan kod ini secara ringkas</string>
     <string name="session_starter_recent_changes">Apa yang berubah di sini baru-baru ini?</string>
+    <string name="session_starter_get_set_up">Bantu saya sediakan OpenCode</string>
+    <string name="session_starter_what_can_you_do">Apa yang boleh anda bantu saya?</string>
+    <string name="session_starter_organize_plan">Bantu saya susun senarai atau rancangan</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">Tidak dapat menyegarkan output</string>

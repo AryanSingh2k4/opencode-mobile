@@ -15,8 +15,6 @@ extension LabCompareTests {
     ].joined(separator: ",")
     try await start(
       mode: "intro",
-      expectsReview: false,
-      sessionTitle: "Session rendering lab",
       launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"),
       environment: env
     )
@@ -50,15 +48,10 @@ extension LabCompareTests {
   /// first snapshot. Today's build flashes “Reconnecting…” and steps the
   /// transcript by the pill's height; the grace keeps it quiet.
   func testLaunchReconnectingPill() async throws {
-    addTeardownBlock { @MainActor in
-      _ = try? await self.fixture(path: "/lab/latency", body: ["ms": 0])
+    addSyncTeardown {
+      self.fixtureSync(path: "/lab/latency", body: ["ms": 0])
     }
-    try await start(
-      mode: "intro",
-      expectsReview: false,
-      sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark")
-    )
+    try await start(mode: "intro", launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"))
     XCTAssertTrue(transcriptList.waitForExistence(timeout: 10))
     try await waitUntilStill([transcriptList])
     _ = try await fixture(path: "/lab/latency", body: ["ms": 500])

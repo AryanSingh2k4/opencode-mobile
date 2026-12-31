@@ -3,7 +3,6 @@ package ai.opencode.feature.composer.modelpicker
 import ai.opencode.core.strings.localized
 import ai.opencode.feature.composer.R
 import ai.opencode.server.model.ModelVisibility
-import ai.opencode.server.model.ModelProviderGroup
 import ai.opencode.server.model.ModelSearch
 import ai.opencode.server.model.ModelVariant
 import ai.opencode.server.model.OpenCodeModel
@@ -41,7 +40,7 @@ data class ModelPickerSection(val kind: Kind, val models: List<OpenCodeModel>) {
             Kind.Recent -> localized(R.string.composer_model_section_recent)
             Kind.AllModels -> localized(R.string.composer_model_section_all_models)
             Kind.SearchResults -> ""
-            is Kind.Provider -> ModelProviderGroup.title(kind.id)
+            is Kind.Provider -> models.firstOrNull()?.providerTitle ?: kind.id
         }
 
     companion object {
@@ -174,11 +173,15 @@ data class ModelPickerState(
             ).shortName
         }
 
-    /** The level word shown on the chip (`"High"`, `"Default"`, or null when the current model has no adjustable variants). */
+    /**
+     * The level word shown on the chip (`"High"`), or null at the model's default level or when the
+     * current model has no adjustable variants, so the model name keeps the room.
+     */
     val currentChipLevelLabel: String?
         get() {
             if (currentLevelScale == null) return null
-            return ModelLevelScale.label(currentLevel)
+            val level = currentLevel ?: return null
+            return ModelLevelScale.label(level)
         }
 
     /**

@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">Zobrazit výstup shellu</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">Zobrazit cíl</string>
+    <string name="session_goal_capsule">Cíl</string>
     <string name="session_goal_following">Sledování cíle</string>
     <string name="session_goal_paused">Cíl pozastaven</string>
     <string name="session_goal_reached">Cíl dosažen</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">Nepřečtené</string>
     <string name="session_mute">Ztlumit</string>
     <string name="session_muted">Ztlumené</string>
+    <string name="session_open_at_launch">Otevřít při spuštění</string>
     <string name="session_compact">Kompaktní</string>
     <string name="session_fork">Vytvořit větev</string>
     <string name="session_toggle_on_description">Zapnuto</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">Otevřít fotografii na celou obrazovku</string>
     <string name="session_attachment_image_description">Obrázková příloha %1$d</string>
     <string name="session_attachment_video_description">Video příloha %1$d</string>
+    <string name="session_attachment_video_file_description">Video příloha %1$s</string>
+    <string name="session_attachment_open_video_label">Přehrát video na celou obrazovku</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">Vlastní odpověď</string>
     <string name="session_answer_own_type_label">Napište nebo nadiktujte vlastní odpověď</string>
@@ -142,6 +146,7 @@
     <string name="session_message_placeholder">Zpráva</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">Zpět k hlavní relaci</string>
+    <string name="session_subagent_main_session">Hlavní relace</string>
     <string name="session_header_open_from_catch_up_label">Otevřít relaci a opustit přehled novinek</string>
     <string name="session_header_show_details_label">Zobrazit podrobnosti relace</string>
     <string name="session_header_idle_description">Nečinná</string>
@@ -170,9 +175,8 @@
     <string name="session_shell_load_earlier">Načíst starší</string>
     <string name="session_shell_output_unavailable_title">Výstup není k dispozici</string>
     <string name="session_shell_output_unavailable_message">Server už nemá výstup tohoto shellu.</string>
-    <string name="session_shell_no_output_yet_title">Zatím žádný výstup</string>
     <string name="session_shell_no_output_title">Žádný výstup</string>
-    <string name="session_shell_no_output_yet_message">Výstup se tu zobrazuje průběžně při běhu příkazu.</string>
+    <string name="session_shell_waiting_for_output">Čekání na výstup…</string>
     <string name="session_shell_status_stopping">Zastavování…</string>
     <string name="session_shell_status_unavailable">Nedostupné</string>
     <string name="session_shell_status_interrupted">Přerušeno</string>
@@ -237,6 +241,12 @@
         <item quantity="many">%1$d skriptu</item>
         <item quantity="other">%1$d skriptů</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="one">%1$d na pozadí</item>
+        <item quantity="few">%1$d na pozadí</item>
+        <item quantity="many">%1$d na pozadí</item>
+        <item quantity="other">%1$d na pozadí</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">%1$d s</string>
     <string name="session_background_work_elapsed_minutes">%1$d min %2$s s</string>
@@ -255,6 +265,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">Opětovné připojování k %1$s…</string>
+    <string name="session_call_reconnecting">Opětovné připojování…</string>
     <string name="session_server_connect_failed">Nepodařilo se připojit k %1$s</string>
     <string name="session_server_sign_in_failed">Nepodařilo se přihlásit k %1$s</string>
     <string name="session_server_pair_again">Znovu spárovat</string>
@@ -284,6 +295,7 @@
     <string name="session_undo_message_failed">Nepodařilo se vrátit zprávu: %1$s</string>
     <string name="session_revert_failed">Nepodařilo se vrátit změny</string>
     <string name="session_revert_failed_details">Nepodařilo se vrátit změny: %1$s</string>
+    <string name="session_request_reply_refused">Server tuto odpověď odmítl</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">Nepodařilo se přejmenovat relaci</string>
@@ -325,6 +337,9 @@
     <string name="session_starter_project_purpose">K čemu tento projekt slouží?</string>
     <string name="session_starter_code_tour">Stručně mě proveď kódem</string>
     <string name="session_starter_recent_changes">Co se tu v poslední době změnilo?</string>
+    <string name="session_starter_get_set_up">Pomoz mi s nastavením OpenCode</string>
+    <string name="session_starter_what_can_you_do">S čím mi můžeš pomoct?</string>
+    <string name="session_starter_organize_plan">Pomoz mi uspořádat seznam nebo plán</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">Nepodařilo se obnovit výstup</string>

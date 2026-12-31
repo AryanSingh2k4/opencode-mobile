@@ -14,6 +14,9 @@ import ai.opencode.feature.composer.ComposerAutocompleteFixtures.state
 import ai.opencode.feature.composer.ComposerAutocompleteTestHost.Action
 import ai.opencode.server.OpenCodeClient
 import ai.opencode.server.model.OpenCodeAgentMention
+import ai.opencode.server.model.OpenCodeAutocompleteCommand
+import ai.opencode.server.model.OpenCodeAutocompleteFile
+import ai.opencode.server.model.OpenCodeAutocompleteSkill
 import ai.opencode.server.model.OpenCodeFileMention
 import ai.opencode.server.model.OpenCodeMention
 import ai.opencode.server.model.OpenCodeSkillMention
@@ -22,7 +25,14 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.TestScope
@@ -38,6 +48,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -81,6 +92,15 @@ class ComposerAutocompleteTests {
             AutocompleteTrigger.detect("/rev"),
         )
         assertNull("Slash after words is not a command trigger", AutocompleteTrigger.detect("Check /rev"))
+        assertEquals(
+            AutocompleteTrigger(AutocompleteTrigger.Mode.Mention, query = "kit", key = "at:9", utf16Start = 9, utf16End = 13),
+            AutocompleteTrigger.detect("/btw see @kit"),
+        )
+        assertNull(AutocompleteTrigger.detect("/btw /rev"))
+        assertEquals(
+            AutocompleteTrigger(AutocompleteTrigger.Mode.Mention, query = "kit", key = "at:6", utf16Start = 6, utf16End = 10),
+            AutocompleteTrigger.detect("/goal @kit"),
+        )
         assertNull("Space after a token with no matches dismisses trigger detection", AutocompleteTrigger.detect("@zzzznotamatch "))
     }
 
@@ -102,7 +122,7 @@ class ComposerAutocompleteTests {
                 skills = { _, _ -> sampleSkills },
                 agents = { _, _ -> sampleAgents },
                 commands = { _, _ -> sampleCommands },
-                findFiles = { _, _, query, _ ->
+                findMentionPaths = { _, _, query, _ ->
                     findQueries += query
                     if (query == "k") staleGate.await()
                     sampleFiles
@@ -150,7 +170,7 @@ class ComposerAutocompleteTests {
         assertTrue(store.state.autocomplete.isOpen)
         assertFalse(store.state.autocomplete.rows.any { it.id == "agent:compaction" })
 
-        // Type "@k", let the debounce fire so findFiles("k") is in flight, then type "@kit" before "k" completes.
+        // Type "@k", let the debounce fire so findMentionPaths("k") is in flight, then type "@kit" before "k" completes.
         val triggerK = AutocompleteTrigger(AutocompleteTrigger.Mode.Mention, query = "k", key = "at:0", utf16Start = 0, utf16End = 2)
         store.send(Action.Draft("@k")) {
             it.copy(draft = "@k").autocomplete {
@@ -266,6 +286,24 @@ class ComposerAutocompleteTests {
         store.finish()
     }
 
+    @Test fun fileMentionsPreferExactNamesThenTheLongestSuffix() {
+        assertEquals("nodejs", mentionFileIcon("package.json"))
+        assertEquals("test-ts", mentionFileIcon("review.test.ts"))
+        assertEquals("typescript", mentionFileIcon("review.TS"))
+        assertEquals("document", mentionFileIcon("unknown.xyz123"))
+    }
+
+    @Test fun choosingAFolderKeepsTheSlashAndSendsItsPath() {
+        val folder = AutocompleteItem.file(OpenCodeAutocompleteFile("src/ui/", "/repo/src/ui/", "/repo"))
+        assertEquals("@src/ui/", folder.draftToken)
+        assertEquals("Folder, src/ui/", folder.accessibilityLabel)
+        val result = ComposerAutocompleteDraftResolution.resolve("Check @src/ui/", chips = listOf(chip(101, folder)))
+        val prompt = result as ComposerAutocompleteDraftResolution.Prompt
+        val file = prompt.augmentation.mentions.files.single()
+        assertEquals("file:///repo/src/ui/", file.uri)
+        assertEquals(OpenCodeMention("@src/ui/", 6, 14), file.mention)
+    }
+
     @Test fun fileMentionOnAWindowsServerUsesADriveLetterURI() {
         assertEquals(
             "file:///C:/Users/kit/my%20code/src/main.ts",
@@ -338,7 +376,7 @@ class ComposerAutocompleteTests {
                     sampleAgents
                 },
                 commands = { _, _ -> sampleCommands },
-                findFiles = { _, _, _, _ -> emptyList() },
+                findMentionPaths = { _, _, _, _ -> emptyList() },
                 mentionSessions = { _, _, _ -> awaitCancellation() },
             )
         }
@@ -406,7 +444,7 @@ class ComposerAutocompleteTests {
         val store = makeStore(
             initial = state { autocomplete { copy(loadedCatalogDirectoryKey = directory, skills = sampleSkills, loadedCommandsDirectoryKey = directory, commands = sampleCommands) } },
         ) {
-            copy(findFiles = { _, _, _, _ -> emptyList() })
+            copy(findMentionPaths = { _, _, _, _ -> emptyList() })
         }
 
         // 1. Caret in the middle of "hello @kit world" (at offset 10) detects "@kit" and replaces only [6, 10).
@@ -499,7 +537,7 @@ class ComposerAutocompleteTests {
         val store = makeStore(
             initial = state { autocomplete { copy(loadedCatalogDirectoryKey = directory, skills = sampleSkills) } },
         ) {
-            copy(findFiles = { _, _, _, _ -> emptyList() })
+            copy(findMentionPaths = { _, _, _, _ -> emptyList() })
         }
 
         // 1. Type mid-draft at offset 10 ("hello @kit| world") and confirm "@kit-motion".
@@ -539,6 +577,121 @@ class ComposerAutocompleteTests {
             }
         }
         store.finish()
+    }
+
+    private fun manyFiles(count: Int, name: String = "demo") =
+        (1..count).map { OpenCodeAutocompleteFile(relativePath = "src/$name$it.kt", absolutePath = "/work/src/$name$it.kt", directory = "/work") }
+
+    private fun commandRows(query: String, commands: List<OpenCodeAutocompleteCommand>) = AutocompleteFuzzy.displayRows(
+        mode = AutocompleteTrigger.Mode.Command, query = query, skills = emptyList(), agents = emptyList(), files = emptyList(), commands = commands,
+    )
+
+    private fun mentionRows(
+        query: String,
+        files: List<OpenCodeAutocompleteFile>,
+        skills: List<OpenCodeAutocompleteSkill>,
+        filesAnswerQuery: Boolean = true,
+    ) = AutocompleteFuzzy.displayRows(
+        mode = AutocompleteTrigger.Mode.Mention, query = query, skills = skills, agents = emptyList(), files = files, commands = emptyList(),
+        filesAnswerQuery = filesAnswerQuery,
+    )
+
+    @Test fun everyMatchingCommandIsListedOnce() {
+        val commands = (1..20).map { OpenCodeAutocompleteCommand(name = "demo$it") }
+        assertEquals(23, commandRows("", commands).size)
+        assertEquals(commands.map { "command:${it.name}" }.toSet(), commandRows("demo", commands).map { it.id }.toSet())
+        assertEquals(20, commandRows("demo", commands + commands).size)
+    }
+
+    @Test fun upToFiftyFilesAreListedBesideEverySkill() {
+        val skills = (1..10).map { OpenCodeAutocompleteSkill(id = "demo$it", name = "demo$it") }
+        for ((query, files) in listOf("" to manyFiles(70), "demo" to manyFiles(70), "demo" to manyFiles(70, name = "zz"))) {
+            val rows = mentionRows(query, files, skills)
+            assertEquals(10, rows.count { it.kind == AutocompleteItem.Kind.Skill })
+            assertEquals(50, rows.count { it.kind == AutocompleteItem.Kind.File })
+        }
+    }
+
+    @Test fun filesOnlyTheServerMatchedAreListedAlone() {
+        val rows = mentionRows("demo", manyFiles(70, name = "zz"), emptyList())
+        assertEquals(50, rows.count { it.kind == AutocompleteItem.Kind.File })
+        assertEquals(listOf(AutocompleteItem.Kind.Empty), mentionRows("demo", manyFiles(3, name = "zz"), emptyList(), filesAnswerQuery = false).map { it.kind })
+    }
+
+    @Test fun filesFromAnEarlierSearchShowOnlyWhileTheyMatch() = runTest {
+        val clock = TestClock()
+        val files = manyFiles(2, name = "demo") + manyFiles(20, name = "zz")
+        val store = makeStore(clock = clock) {
+            copy(
+                skills = { _, _ -> listOf(OpenCodeAutocompleteSkill(id = "demo", name = "demo")) },
+                findMentionPaths = { _, _, query, _ ->
+                    if (query == "demox") throw IllegalStateException("offline")
+                    files
+                },
+            )
+        }
+        store.exhaustive = false
+        fun shownFiles() = store.state.autocomplete.rows.count { it.kind == AutocompleteItem.Kind.File }
+        store.send(Action.Draft("@de"))
+        clock.advance(120.milliseconds)
+        store.skipReceivedActions()
+        assertEquals(22, shownFiles())
+
+        store.send(Action.Draft("@dem"))
+        assertEquals(2, shownFiles())
+        clock.advance(120.milliseconds)
+        store.skipReceivedActions()
+        assertEquals(22, shownFiles())
+
+        store.send(Action.Draft("@demox"))
+        clock.advance(120.milliseconds)
+        store.skipReceivedActions()
+        assertFalse(store.state.autocomplete.isSearchingFiles)
+        assertEquals(listOf(AutocompleteItem.Kind.Empty), store.state.autocomplete.rows.map { it.kind })
+        store.finish()
+    }
+
+    @Test fun aFileSearchAsksForAsManyFilesAsTheListShows() = runTest {
+        val clock = TestClock()
+        val limits = mutableListOf<Int>()
+        val store = makeStore(clock = clock) {
+            copy(findMentionPaths = { _, _, _, limit -> limits += limit; manyFiles(limit) })
+        }
+        store.exhaustive = false
+        store.send(Action.Draft("@"))
+        clock.advance(120.milliseconds)
+        store.skipReceivedActions()
+        assertEquals(listOf(50), limits)
+        assertEquals(50, store.state.autocomplete.rows.size)
+        store.finish()
+    }
+
+    private fun RootForTest.descriptions(): List<String> =
+        semanticsOwner.getAllSemanticsNodes(mergingEnabled = true).flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+
+    @Test fun aLongListKeepsThePanelsHeightAndScrollsToItsLastRow() {
+        val commands = (1..60).map { OpenCodeAutocompleteCommand(name = "demo$it") }
+        val open = ComposerAutocompleteState(commands = commands, activeTrigger = AutocompleteTrigger.detect("/")).recomputeRows()
+        assertEquals(autocompletePanelHeight(open.copy(rows = open.rows.take(5))), autocompletePanelHeight(open))
+
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val view = ComposeView(activity)
+        activity.setContentView(view)
+        var shown by mutableStateOf(open)
+        view.setContent {
+            ComposerAutocompletePanel(state = shown, height = { autocompletePanelHeight(shown) }, onSelectRow = {})
+        }
+        val looper = shadowOf(Looper.getMainLooper())
+        looper.idleFor(Duration.ofMillis(500))
+        val root = view.getChildAt(0) as RootForTest
+        val first = open.rows.first().accessibilityLabel
+        val last = open.rows.last()
+        assertTrue(first in root.descriptions())
+        assertFalse(last.accessibilityLabel in root.descriptions())
+        shown = open.copy(selectedRowID = last.id, userMovedSelection = true)
+        looper.idleFor(Duration.ofMillis(500))
+        assertTrue(last.accessibilityLabel in root.descriptions())
+        assertFalse(first in root.descriptions())
     }
 
     @Test fun panelMeasuresAtANegativeHeight() {

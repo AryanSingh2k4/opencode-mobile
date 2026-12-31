@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">プレビューを表示</string>
     <string name="media_file_show_source_description">ソースを表示</string>
+    <string name="media_file_markdown_too_large">ソースを表示中：このファイルは大きすぎるか複雑なためプレビューできません</string>
     <string name="media_file_unwrap_lines_description">行を折り返さない</string>
     <string name="media_file_wrap_lines_description">行を折り返す</string>
     <string name="media_file_start_pip_description">ピクチャーインピクチャーを開始</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">共有用にダウンロード中</string>
     <string name="media_file_confirm_large_message">このファイルのサイズは%1$sです。ダウンロードしてこの端末で表示しますか？</string>
     <string name="media_file_download">ダウンロード</string>
+    <string name="media_file_save_to_downloads">ダウンロードに保存</string>
+    <string name="media_file_saved_to_downloads">ダウンロードに保存しました</string>
+    <string name="media_file_save_failed">ファイルをダウンロードに保存できませんでした。</string>
     <string name="media_file_open_in_another_app">別のアプリで開く</string>
     <string name="media_file_no_app_message">このファイルを開けるアプリが端末にありません。共有して保存するか、別の場所に送信してください。</string>
     <string name="media_file_pdf_page_description">%2$dページ中%1$dページ目</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">サーバーから予期しない応答がありました。</string>
     <string name="media_file_error_over_limit">ファイルがダウンロードサイズの上限を超えています。</string>
     <string name="media_file_error_size_unknown">サーバーから添付ファイルのサイズが返されませんでした。</string>
+    <string name="media_file_error_cancelled">ダウンロードがキャンセルされました。</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">ダウンロード</string>
     <string name="media_file_downloading">ダウンロード中…</string>
     <string name="media_file_downloading_size">%1$sダウンロード中</string>
     <string name="media_file_downloading_progress">%2$s中%1$sダウンロード中</string>
@@ -102,6 +108,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">%1$sを開く</string>
+    <string name="media_inline_audio_error">音声を再生できませんでした</string>
+    <string name="media_inline_audio_format">音声</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">セッションに戻る</string>

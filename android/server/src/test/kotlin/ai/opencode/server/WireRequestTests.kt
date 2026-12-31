@@ -7,14 +7,21 @@ import ai.opencode.core.testing.TestIsolationRule
 import ai.opencode.server.live.LOCATION_BOOT_TIMEOUT
 import ai.opencode.server.live.WAIT_POLL_TIMEOUT
 import ai.opencode.server.live.awaitResponse
+import ai.opencode.server.live.decoded
+import ai.opencode.server.live.decodedAs
+import ai.opencode.server.live.encodedPrompt
 import ai.opencode.server.model.FileReadTarget
+import ai.opencode.server.model.OpenCodeAgentMention
 import ai.opencode.server.model.OpenCodeAutocompleteMentions
 import ai.opencode.server.model.OpenCodeDelivery
+import ai.opencode.server.model.OpenCodeGeneration
 import ai.opencode.server.model.OpenCodeGoal
 import ai.opencode.server.model.OpenCodeOutgoingAttachment
 import ai.opencode.server.model.OpenCodeJob
+import ai.opencode.server.model.OpenCodeModelRef
 import ai.opencode.server.model.OpenCodeShell
 import ai.opencode.server.model.OpenCodeShellOutputPage
+import ai.opencode.server.model.OpenCodeSkillMention
 import ai.opencode.server.testing.WireFixture
 import ai.opencode.server.testing.WireFixture.Reply
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +29,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import org.junit.Assert.assertEquals
@@ -292,14 +301,60 @@ class WireRequestTests {
     }
 
     @Test
+    fun mentionsSearchFilesAndFoldersTogether() = runTest {
+        val fixture = WireFixture { Reply.Json(200, """{"data":[{"path":"src/ui\\","type":"directory"},"src/ui/main.kt"]}""") }
+        withFixture(fixture) {
+            val paths = OpenCodeClient.liveValue.findMentionPaths(fixture.server, "C:/repo", "src", 10)
+            assertEquals(listOf("C:/repo/src/ui/", "C:/repo/src/ui/main.kt"), paths.map { it.absolutePath })
+            val request = fixture.requests.single()
+            assertEquals("GET /api/fs/find", request.route)
+            assertEquals(listOf("location[directory]" to "C:/repo", "query" to "src", "limit" to "10"), request.queryItems)
+
+            OpenCodeClient.liveValue.findFiles(fixture.server, "/repo", "main.kt", 10)
+            assertTrue(("type" to "file") in fixture.requests.last().queryItems)
+        }
+    }
+
+    @Test
+    fun defaultDirectoryReadsTheServersLocation() = runTest {
+        val fixture = WireFixture { Reply.Json(200, """{"directory":"/root/work","project":{"id":"global","directory":"/root/work"}}""") }
+        withFixture(fixture) {
+            assertEquals("/root/work", OpenCodeClient.liveValue.defaultDirectory(fixture.server))
+            assertEquals("GET /api/location", fixture.requests.single().route)
+        }
+        val failing = WireFixture { Reply.status(404) }
+        withFixture(failing) {
+            assertNull(OpenCodeClient.liveValue.defaultDirectory(failing.server))
+        }
+    }
+
+    @Test
     fun generatePostsThePromptToTheSession() = runTest {
         val fixture = WireFixture { Reply.Json(200, """{"data":{"text":"Because the mock was stale.","tokens":{"input":9,"output":5},"cost":0.001}}""") }
         withFixture(fixture) {
-            assertEquals("Because the mock was stale.", OpenCodeClient.liveValue.generate(fixture.server, "ses_1", "Why did it fail?"))
+            assertEquals("Because the mock was stale.", OpenCodeClient.liveValue.generate(fixture.server, "ses_1", OpenCodeGeneration("Why did it fail?")))
 
             val request = fixture.requests.single()
             assertEquals("POST /api/session/ses_1/generate", request.route)
             assertEquals(json("""{"prompt":"Why did it fail?"}"""), request.json())
+        }
+    }
+
+    @Test
+    fun generateSendsFilesAndSkillsAndKeepsAgentNamesInText() = runTest {
+        val fixture = WireFixture { Reply.Json(200, """{"data":{"text":"A typo."}}""") }
+        withFixture(fixture) {
+            val image = OpenCodeOutgoingAttachment(data = byteArrayOf(1), mime = "image/png", name = "shot.png")
+            val mentions = OpenCodeAutocompleteMentions(
+                agents = listOf(OpenCodeAgentMention("explore")),
+                skills = listOf(OpenCodeSkillMention("review")),
+            )
+            val prompt = OpenCodeGeneration("@review What did @explore miss?", listOf(image), mentions = mentions)
+            assertEquals("A typo.", OpenCodeClient.liveValue.generate(fixture.server, "ses_1", prompt))
+
+            val request = fixture.requests.single()
+            assertEquals("POST /api/session/ses_1/generate", request.route)
+            assertEquals(json("""{"prompt":"@review What did @explore miss?","files":[{"uri":"data:image/png;base64,AQ==","name":"shot.png"}],"skills":[{"id":"review"}]}"""), request.json())
         }
     }
 
@@ -530,6 +585,68 @@ class WireRequestTests {
         }
     }
 
+    private fun catalogModel(id: String, status: String, providerID: String = "acme", enabled: Boolean = true) =
+        """{"id":"$id","modelID":"$id","providerID":"$providerID","name":"$id","enabled":$enabled,"status":"$status"}"""
+
+    @Test fun modelCatalogListsEnabledModelsUnlessDeprecated() = runTest {
+        val models = listOf(
+            catalogModel("demo-active", "active"),
+            catalogModel("demo-beta", "beta"),
+            catalogModel("demo-alpha", "alpha"),
+            catalogModel("demo-deprecated", "deprecated"),
+            catalogModel("demo-disabled", "active", enabled = false),
+            catalogModel("demo-disabled-beta", "beta", enabled = false),
+        )
+        val fixture = WireFixture { request ->
+            if (request.route == "GET /api/model") Reply.Json(200, """{"data":[${models.joinToString(",")}]}""") else Reply.Json(404, "{}")
+        }
+        withFixture(fixture) {
+            val catalog = OpenCodeClient.liveValue.modelCatalog(fixture.server, "/work/app")
+            assertEquals(listOf("acme/demo-active", "acme/demo-beta", "acme/demo-alpha"), catalog.models.map { it.id })
+        }
+    }
+
+    @Test fun modelCatalogOffersABetaDefaultBesideAnotherProvidersCopy() = runTest {
+        val beta = catalogModel("demo-beta", "beta")
+        val copy = catalogModel("acme/demo-beta", "active", providerID = "gateway")
+        val fixture = WireFixture { request ->
+            when (request.route) {
+                "GET /api/model" -> Reply.Json(200, """{"data":[$copy,$beta]}""")
+                "GET /api/model/default" -> Reply.Json(200, """{"data":$beta}""")
+                "GET /api/config" -> Reply.Json(200, """[{"type":"document","info":{"model":"acme/demo-beta"}}]""")
+                else -> Reply.Json(404, "{}")
+            }
+        }
+        withFixture(fixture) {
+            val catalog = OpenCodeClient.liveValue.modelCatalog(fixture.server, "/work/app")
+            assertEquals(listOf("gateway/acme/demo-beta", "acme/demo-beta"), catalog.models.map { it.id })
+            assertEquals(catalog.models[1], catalog.defaultModel)
+            val expected = OpenCodeModelRef(id = "demo-beta", providerID = "acme")
+            assertEquals(expected, catalog.newSessionModel(emptyMap(), listOf("gateway/acme/demo-beta")))
+            assertEquals(expected, catalog.copy(configuredModel = null, defaultModel = null).newSessionModel(emptyMap(), listOf("acme/demo-beta")))
+        }
+    }
+
+    @Test fun modelCatalogUsesServerProviderNames() = runTest {
+        val model = """{"modelID":"gemini-4-neon","providerID":"opencode","name":"Gemini 4 Neon","enabled":true,"status":"active"}"""
+        for ((name, expected) in listOf("Anomaly / OpenCode" to "Anomaly / OpenCode", "OpenCode Zen" to "OpenCode Zen", "opencode" to "opencode", " " to "opencode")) {
+            val fixture = WireFixture { request ->
+                when (request.route) {
+                    "GET /api/model" -> Reply.Json(200, """{"data":[$model]}""")
+                    "GET /api/model/default" -> Reply.Json(200, """{"data":$model}""")
+                    "GET /api/provider" -> Reply.Json(200, """{"data":[{"id":"google","name":"Google"},{"id":"opencode","name":"$name"}]}""")
+                    else -> Reply.Json(404, "{}")
+                }
+            }
+            withFixture(fixture) {
+                val catalog = OpenCodeClient.liveValue.modelCatalog(fixture.server, "/work/app")
+                assertEquals(listOf(expected), catalog.models.map { it.providerTitle })
+                assertEquals(expected, catalog.defaultModel?.providerTitle)
+                assertEquals("opencode/gemini-4-neon", catalog.models.single().id)
+            }
+        }
+    }
+
     @Test
     fun modelCatalogUsesLocationBootTimeout() = runTest {
         val fixture = WireFixture { request ->
@@ -542,6 +659,12 @@ class WireRequestTests {
                     200,
                     """{"data":{"id":"gpt-5.4","modelID":"gpt-5.4","providerID":"openai","name":"GPT-5.4","enabled":true,"status":"active"}}""",
                 )
+                // The last document naming a model wins, in either spelling.
+                "GET" to "/api/config" -> Reply.Json(
+                    200,
+                    """[{"type":"document","info":{"model":{"providerID":"openai","model":"gpt-5"}}},{"type":"document","info":{"model":"openai/gpt-5.4#high"}},
+                        {"type":"document","info":{}},{"type":"directory","path":"/work"}]""",
+                )
                 else -> Reply.Json(404, "{}")
             }
         }
@@ -549,8 +672,31 @@ class WireRequestTests {
             val catalog = OpenCodeClient.liveValue.modelCatalog(fixture.server, "/work/cold-boot")
             assertEquals(listOf("gpt-5.4"), catalog.models.map { it.modelID })
             assertEquals("gpt-5.4", catalog.defaultModel?.modelID)
-            assertEquals(listOf("GET /api/model", "GET /api/model/default"), fixture.requests.map { it.route }.sorted())
+            assertEquals(OpenCodeModelRef("gpt-5.4", "openai", "high"), catalog.configuredModel)
+            assertEquals(listOf("GET /api/config", "GET /api/model", "GET /api/model/default", "GET /api/provider"), fixture.requests.map { it.route }.sorted())
             assertTrue(fixture.requests.all { it.queryValue("location[directory]") == "/work/cold-boot" })
+            assertTrue(fixture.requests.all { it.timeoutInterval == LOCATION_BOOT_TIMEOUT.inWholeMilliseconds / 1000.0 })
+        }
+    }
+
+    @Test
+    fun connectTimeLocationReadsUseLocationBootTimeout() = runTest {
+        val fixture = WireFixture { request ->
+            when (request.route) {
+                "GET /api/location" -> Reply.Json(200, """{"directory":"/work/cold-boot"}""")
+                "GET /api/shell" -> Reply.Json(200, """{"data":[]}""")
+                "POST /api/rpc/opencode.goal/get" -> Reply.Json(200, """{"output":null}""")
+                else -> Reply.Json(404, "{}")
+            }
+        }
+        withFixture(fixture) {
+            assertEquals("/work/cold-boot", OpenCodeClient.liveValue.defaultDirectory(fixture.server))
+            assertEquals(emptyList<Any>(), OpenCodeClient.liveValue.runningShells(fixture.server, "/work/cold-boot"))
+            assertEquals(null, OpenCodeClient.liveValue.goal(fixture.server, "/work/cold-boot", "ses_1"))
+            assertEquals(
+                listOf("GET /api/location", "GET /api/shell", "POST /api/rpc/opencode.goal/get"),
+                fixture.requests.map { it.route },
+            )
             assertTrue(fixture.requests.all { it.timeoutInterval == LOCATION_BOOT_TIMEOUT.inWholeMilliseconds / 1000.0 })
         }
     }
@@ -581,11 +727,11 @@ class WireRequestTests {
         withFixture(fixture) {
             val held = launch(Dispatchers.Default) { OpenCodeClient.liveValue.modelCatalog(fixture.server, "/work/held") }
             for (attempt in 0 until 500) {
-                if (fixture.requests.size >= 2) break
+                if (fixture.requests.size >= 4) break
                 delay(10)
             }
             held.cancel()
-            assertEquals(setOf("GET /api/model", "GET /api/model/default"), fixture.requests.map { it.route }.toSet())
+            assertEquals(setOf("GET /api/config", "GET /api/model", "GET /api/model/default", "GET /api/provider"), fixture.requests.map { it.route }.toSet())
         }
 
         val failing = WireFixture { request ->
@@ -598,6 +744,7 @@ class WireRequestTests {
         withFixture(failing) {
             val catalog = OpenCodeClient.liveValue.modelCatalog(failing.server, "/work/no-default")
             assertEquals(listOf("gpt-5.4"), catalog.models.map { it.modelID })
+            assertEquals("openai", catalog.models.single().providerTitle)
             assertNull(catalog.defaultModel)
         }
     }
@@ -657,5 +804,51 @@ class WireRequestTests {
         val streamed = okio.Buffer().write(ByteArray(17)).asResponseBody(contentLength = -1)
         assertEquals(tooLarge, expectClientError { call(streamed).awaitResponse(maxBytes = 16) }.message)
         assertEquals(16, call(ByteArray(16).toResponseBody()).awaitResponse(maxBytes = 16).body.size)
+        assertEquals(tooLarge, expectClientError { decoded("{}".toByteArray()) { throw OutOfMemoryError() } }.message)
+    }
+
+    @Test
+    fun serializerDecodingMapsFailuresLikeElementDecoding() = runTest {
+        val body = """{"output":"caf\u00e9","cursor":5,"size":5,"extra":true}""".toByteArray()
+        assertEquals(OpenCodeShellOutputPage("caf\u00e9", 5, 5), decodedAs<OpenCodeShellOutputPage>(body))
+
+        val contract = OpenCodeClientError("The server response does not match the current OpenCode V2 contract.")
+        for (bad in listOf("", "{", """{"output":"x"}""", """{"output":"x","cursor":"many","size":1}""", "[]")) {
+            assertEquals(bad, contract, expectClientError { decodedAs<OpenCodeShellOutputPage>(bad.toByteArray()) })
+        }
+        assertEquals(
+            "The page does not match the current OpenCode V2 contract.",
+            expectClientError { decodedAs<OpenCodeShellOutputPage>("{}".toByteArray(), "page") }.message,
+        )
+
+        fun failing(error: Throwable) = object : KSerializer<String> by String.serializer() {
+            override fun deserialize(decoder: Decoder): String = throw error
+        }
+        assertEquals(contract, expectClientError { decoded("\"x\"".toByteArray(), failing(IllegalStateException())) })
+        assertEquals(
+            "The server\u2019s response is too large for this device.",
+            expectClientError { decoded("\"x\"".toByteArray(), failing(OutOfMemoryError())) }.message,
+        )
+    }
+
+    @Test
+    fun serializerDecodingReadsRawUtf8Bytes() {
+        val text = "café ☕ 🚀"
+        val bytes = "\"$text\"".encodeToByteArray()
+        assertEquals(16, bytes.size)
+        assertEquals(text, decoded(bytes, String.serializer()))
+
+        val body = """{"output":"$text","cursor":14,"size":14}""".encodeToByteArray()
+        assertEquals(OpenCodeShellOutputPage(text, 14, 14), decodedAs<OpenCodeShellOutputPage>(body))
+    }
+
+    @Test
+    fun aMessageTooLargeToEncodeIsAnError() = runTest {
+        val tooLarge = "This message is too large to send from this device."
+        val pdf = OpenCodeOutgoingAttachment(data = ByteArray(17), mime = "application/pdf", name = "Big.pdf")
+        val reference = OpenCodeOutgoingAttachment(data = ByteArray(17), mime = "image/jpeg", mediaHash = "abc")
+        assertEquals(tooLarge, expectClientError { encodedPrompt(listOf(pdf), maxBytes = 16) { fail("encoded"); ByteArray(0) } }.message)
+        assertEquals(tooLarge, expectClientError { encodedPrompt(emptyList(), maxBytes = 16) { throw OutOfMemoryError() } }.message)
+        assertEquals(1, encodedPrompt(listOf(reference), maxBytes = 16) { ByteArray(1) }.size)
     }
 }

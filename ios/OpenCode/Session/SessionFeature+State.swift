@@ -12,6 +12,7 @@ extension SessionFeature.State {
       var location: SharedLocation?
       var chips: [ComposerAutocompleteChip] = []
       var undoSnapshot: UndoSnapshot?
+      var quotes: [ComposerQuote] = []
 
       mutating func append(_ other: Self) {
         text = SharedComposerDraft.joined(text, other.text)
@@ -21,6 +22,7 @@ extension SessionFeature.State {
         for chip in other.chips where !chips.contains(where: { $0.id == chip.id }) {
           chips.append(chip)
         }
+        quotes.append(contentsOf: other.quotes)
         if let restored = undoSnapshot?.restoredDraft, text != restored {
           undoSnapshot = nil
         }
@@ -139,13 +141,17 @@ extension SessionFeature.State {
       get { composerAttachments.pendingLocation }
       set { composerAttachments.pendingLocation = newValue }
     }
+    var pendingQuotes: [ComposerQuote] {
+      get { composerAttachments.pendingQuotes }
+      set { composerAttachments.pendingQuotes = newValue }
+    }
     /// The + menu's Location is finding the phone.
     var isLocating: Bool {
       get { composerAttachments.isLocating }
       set { composerAttachments.isLocating = newValue }
     }
     /// Why the last Location couldn't be shared, until dismissed.
-    var locationError: String? {
+    var locationError: LocationClientError? {
       get { composerAttachments.locationError }
       set { composerAttachments.locationError = newValue }
     }
@@ -218,7 +224,8 @@ extension SessionFeature.State {
       let broker = VoiceBroker(
         choice: voiceServer, provider: serverVoiceProvider, connected: server, saved: VoiceFeature.savedServers,
         readiness: VoiceReadiness(
-          answers: voiceModelsByServer, support: serverVoiceSupportByServer, hasPhoneKey: hasOpenAIKey, engine: voiceEngine
+          answers: voiceModelsByServer, support: serverVoiceSupportByServer, hasPhoneKey: hasOpenAIKey, engine: voiceEngine,
+          modelChoice: serverVoiceModelChoice
         )
       )
       return broker.route(
@@ -334,13 +341,13 @@ extension SessionFeature.State {
     var activeSubagents: [OpenCodeSession] {
       guard let selectedID = session?.id else { return [] }
       let parents = familyParents
-      let owners = jobs.values.map(\.ownerSessionID)
+      let busy = activeFamilySessionIDs.union(
+        SessionActivity.ancestors(of: Set(jobs.values.map(\.ownerSessionID)), parents: parents)
+      )
       return familySessions.filter { member in
-        guard member.id != selectedID,
-              SessionActivity.ancestors(of: [member.id], parents: parents).contains(selectedID)
-        else { return false }
-        return activeFamilySessionIDs.contains(member.id)
-          || owners.contains { SessionActivity.ancestors(of: [$0], parents: parents).contains(member.id) }
+        member.id != selectedID
+          && busy.contains(member.id)
+          && SessionActivity.hasAncestor(selectedID, above: member.id, parents: parents)
       }.sorted { $0.id < $1.id }
     }
 
@@ -358,7 +365,7 @@ extension SessionFeature.State {
     func runningJobIDs(inTreeOf sessionID: String) -> [String] {
       let parents = familyParents
       return jobs.values
-        .filter { SessionActivity.ancestors(of: [$0.ownerSessionID], parents: parents).contains(sessionID) }
+        .filter { $0.ownerSessionID == sessionID || SessionActivity.hasAncestor(sessionID, above: $0.ownerSessionID, parents: parents) }
         .map(\.id).sorted()
     }
 
@@ -371,14 +378,21 @@ extension SessionFeature.State {
       }
     }
 
-    private var familyParents: [String: String] {
+    var familyParents: [String: String] {
       Dictionary(familySessions.compactMap { member in
         member.parentID.map { (member.id, $0) }
       }, uniquingKeysWith: { _, new in new })
     }
 
     var isBusy: Bool { isRunning || !activeSubagents.isEmpty }
-    var hasBackgroundWork: Bool { !activeSubagents.isEmpty || !backgroundShells.isEmpty || !backgroundScripts.isEmpty }
+    var hasBackgroundWork: Bool { !backgroundShells.isEmpty || !backgroundScripts.isEmpty || !activeSubagents.isEmpty }
+
+    /// Only the empty message field stands in the composer: no words in it, no pills, request, call or failure over it.
+    var keepsComposerPlain: Bool {
+      !hasPromptContent && !hasBackgroundWork && goal == nil && sideQuestions.isEmpty
+        && queuedInputs.isEmpty && voice == nil && !wantsRequestDock
+        && settledRequestLoadError == nil
+    }
 
     var transcriptSubagents: [String: TranscriptSubagent] {
       let selectedID = session?.id
@@ -523,15 +537,10 @@ extension SessionFeature.State {
       lastProjectedMessageID = nil
     }
 
-    /// A shell the current run is waiting on, as in the TUI's background hint.
+    /// A shell the current run is waiting on (moved automatically when steering).
     struct ForegroundWork: Equatable {
       var key: String
       var startedAt: Date?
-    }
-
-    var showsMoveToBackground: Bool {
-      guard offersManualMoveToBackground, let key = movableWorkKey, !movedWorkKeys.contains(key) else { return false }
-      return foregroundWork?.key == key
     }
 
     /// A send the server hasn't taken yet. It never blocks the next one: the
@@ -541,10 +550,10 @@ extension SessionFeature.State {
       isSubmittingPrompt || queuedInputs.contains { promptStates[$0.id]?.ownsRun == true }
     }
     /// A send from here that will still reach the agent without the reader
-    /// acting: admitted, or on its way and not held behind a failed send.
+    /// acting: admitted, or still on its way in the outbox.
     var hasMovingLocalPrompt: Bool {
-      queuedInputs.contains { promptStates[$0.id]?.ownsRun == true && promptStates[$0.id]?.admission == .admitted }
-        || (isSubmittingPrompt && failedSends.isEmpty)
+      isSubmittingPrompt
+        || queuedInputs.contains { promptStates[$0.id]?.ownsRun == true && promptStates[$0.id]?.admission == .admitted }
     }
 
     /// A send from here the agent takes without waiting for a run to end
@@ -553,9 +562,9 @@ extension SessionFeature.State {
     /// it's parked until the reader sends it.
     var hasSteerOnItsWay: Bool {
       queuedInputs.contains { $0.delivery == .steer && promptStates[$0.id]?.ownsRun == true && promptStates[$0.id]?.admission == .admitted }
-        || (failedSends.isEmpty && promptStates.contains { id, prompt in
+        || promptStates.contains { id, prompt in
           prompt.admission == .sent && (deliveryOverrides[id] ?? sentDeliveries[id]) != .queue
-        })
+        }
     }
 
     var supportsFileUploads: Bool { !uploadUnsupportedServerIDs.contains(server.persistenceID) }
@@ -576,7 +585,8 @@ extension SessionFeature.State {
           files: pendingFiles,
           location: pendingLocation,
           chips: autocomplete.chips,
-          undoSnapshot: composerAttachments.undoSnapshot
+          undoSnapshot: composerAttachments.undoSnapshot,
+          quotes: pendingQuotes
         )
       }
       set {
@@ -586,6 +596,7 @@ extension SessionFeature.State {
         pendingLocation = newValue.location
         autocomplete.chips = newValue.chips
         composerAttachments.undoSnapshot = newValue.undoSnapshot
+        pendingQuotes = newValue.quotes
       }
     }
 
@@ -604,6 +615,7 @@ extension SessionFeature.State {
         pendingLocation = composer.location
         autocomplete.chips = composer.chips
         composerAttachments.undoSnapshot = composer.undoSnapshot
+        pendingQuotes = composer.quotes
       }
     }
 
@@ -649,13 +661,14 @@ extension SessionFeature.State {
       return completedCompactionMark
     }
 
-    /// Projects this screen's (or `targetScreen`'s) model pick, pending
+    /// Projects this screen's (or `targetScreen`'s) model and agent picks, pending
     /// request state, and finished compaction onto the active call when the
     /// call targets that screen.
     mutating func syncVoiceTarget(from targetScreen: Self? = nil) {
       let target = targetScreen ?? self
       guard var voice, voice.target.sessionID == target.session?.id else { return }
       voice.pendingModel = target.sendModel
+      voice.pendingAgent = target.waitingAgent
       voice.targetNeedsInput = target.hasPendingRequests
       if let mark = target.completedCompactionMark {
         voice.compactions[mark.sessionID] = mark.compactionID

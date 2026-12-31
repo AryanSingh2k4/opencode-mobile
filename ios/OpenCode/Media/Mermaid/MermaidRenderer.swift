@@ -9,8 +9,8 @@ struct MermaidDiagram: Sendable {
 }
 
 nonisolated enum MermaidRenderError: Error, Equatable {
-  /// Mermaid rejected the source (a syntax error): the same every time, so
-  /// it's the only failure that's cached.
+  /// Mermaid rejected both the unmodified source and its `MermaidRepair`
+  /// fallback: deterministic, so it's the only failure that's cached.
   case invalidDiagram
   /// The page went away mid-render (a timeout, or the web content process
   /// ending under memory pressure or in the background): worth a retry.
@@ -30,6 +30,19 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
 
   /// How long the web view outlives the last render.
   var idleTimeout: Duration = .seconds(30)
+  /// How long a render may wait on the web view before resetting it.
+  var renderTimeout: Duration = .seconds(15)
+  var startLoad: @MainActor (WKWebView) -> Void = { webView in
+    _ = webView.loadHTMLString(MermaidRenderer.page, baseURL: nil)
+  }
+  var clearDiagram: @MainActor (WKWebView, @escaping @MainActor (Result<Void, Error>) -> Void) -> Void = { webView, finish in
+    webView.evaluateJavaScript("document.getElementById('diagram').innerHTML = ''", in: nil, in: .page) { result in
+      switch result {
+      case .success: finish(.success(()))
+      case let .failure(error): finish(.failure(error))
+      }
+    }
+  }
 
   /// Diagrams by source and theme. Small: PDFs of a few kilobytes.
   private var diagrams: [MermaidCacheKey: Result<MermaidDiagram, Error>] = [:]
@@ -44,19 +57,19 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   }()
 
   private var webView: WKWebView?
-  private var pageLoad: Task<Void, Error>?
-  private var loadContinuation: CheckedContinuation<Void, Error>?
+  private var isPageLoaded = false
+  private var loadCompletion: (@MainActor (Result<Void, Error>) -> Void)?
   private var idle: Task<Void, Never>?
   /// Renders queued or under way.
   private var pending = 0
+  private let memoryWarning = MemoryWarningObserver()
 
   /// Whether the offscreen web view (and its web content process) is up.
   var hasWebView: Bool { webView != nil }
 
   override init() {
     super.init()
-    // The center keeps the observer; the renderer lives as long as the app.
-    _ = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+    memoryWarning.start(queue: .main) { [weak self] in
       MainActor.assumeIsolated { self?.purge() }
     }
   }
@@ -108,15 +121,38 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
 
   /// Sharp when zoomed: as many pixels as the viewer can use, within a
   /// 4096-pixel side and 16 megapixels.
+  nonisolated static func viewerSize(natural: CGSize, scale: CGFloat, screen: CGSize) -> CGSize? {
+    let safeScale = max(scale, 1)
+    let longest = max(natural.width, natural.height) * safeScale
+    guard longest > 0 else { return nil }
+    let wanted = max(longest * 3, max(screen.width, screen.height) * safeScale * 2)
+    var factor = min(wanted, 4096) / longest
+    let area = natural.width * natural.height * safeScale * safeScale * factor * factor
+    if area > 16_000_000 { factor *= (16_000_000 / area).squareRoot() }
+    return CGSize(
+      width: max((natural.width * factor).rounded(), 1),
+      height: max((natural.height * factor).rounded(), 1)
+    )
+  }
+
+  /// Active foreground window scene, for full-screen diagram rasterization.
+  static var activeWindowScene: UIWindowScene? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+  }
+
+  /// Active foreground window screen size, for full-screen diagram rasterization.
+  static var activeScreenSize: CGSize {
+    activeWindowScene?.screen.bounds.size ?? CGSize(width: 440, height: 956)
+  }
+
+  /// Sharp when zoomed: as many pixels as the viewer can use, within a
+  /// 4096-pixel side and 16 megapixels.
   func viewerImage(source: String, theme: MermaidTheme, scale: CGFloat, screen: CGSize) async throws -> UIImage {
     let diagram = try await diagram(source: source, theme: theme)
-    let natural = diagram.size
-    let longest = max(natural.width, natural.height) * scale
-    let wanted = max(longest * 3, max(screen.width, screen.height) * scale * 2)
-    var factor = min(wanted, 4096) / longest
-    let area = natural.width * natural.height * scale * scale * factor * factor
-    if area > 16_000_000 { factor *= (16_000_000 / area).squareRoot() }
-    let size = CGSize(width: (natural.width * factor).rounded(), height: (natural.height * factor).rounded())
+    guard let size = Self.viewerSize(natural: diagram.size, scale: scale, screen: screen) else {
+      throw MermaidRenderError.imageFailed
+    }
     return try await rasterized(diagram, theme: theme, size: size, scale: scale)
   }
 
@@ -179,56 +215,141 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
     }
   }
 
+  @MainActor
+  private final class DeadlineState<T: Sendable> {
+    var continuation: CheckedContinuation<T, Error>?
+    var timer: Task<Void, Never>?
+
+    init(_ continuation: CheckedContinuation<T, Error>) {
+      self.continuation = continuation
+    }
+
+    private func take() -> CheckedContinuation<T, Error>? {
+      guard let continuation else { return nil }
+      self.continuation = nil
+      timer?.cancel()
+      timer = nil
+      return continuation
+    }
+
+    func finish(_ result: Result<T, Error>) {
+      take()?.resume(with: result)
+    }
+
+    func timeout(_ onTimeout: () -> Void) {
+      guard let continuation = take() else { return }
+      onTimeout()
+      continuation.resume(throwing: MermaidRenderError.interrupted)
+    }
+  }
+
+  /// Runs a callback-based step bounded by `deadline`, resuming the caller once
+  /// without waiting on an un-cancellable underlying WebKit reply.
+  static func withDeadline<T: Sendable>(
+    _ deadline: ContinuousClock.Instant,
+    onTimeout: @escaping @MainActor () -> Void,
+    start: (@escaping @MainActor (Result<T, Error>) -> Void) -> Void
+  ) async throws -> T {
+    try await withCheckedThrowingContinuation { continuation in
+      let state = DeadlineState(continuation)
+      guard deadline > .now else {
+        state.timeout(onTimeout)
+        return
+      }
+      start { result in
+        state.finish(result)
+      }
+      guard state.continuation != nil else { return }
+      state.timer = Task { @MainActor in
+        try? await Task.sleep(until: deadline, clock: .continuous)
+        guard !Task.isCancelled else { return }
+        state.timeout(onTimeout)
+      }
+    }
+  }
+
+  private func makeTimeoutHandler(for webView: WKWebView) -> @MainActor () -> Void {
+    { [weak self, weak webView] in
+      guard let webView else { return }
+      webView.stopLoading()
+      if let self, self.webView === webView {
+        self.reset()
+      }
+    }
+  }
+
   private func render(source: String, theme: MermaidTheme) async throws -> MermaidDiagram {
     let preparedDiagram = try await MermaidLayout.layout(source).get()
-    let webView = try await readyWebView()
+    let deadline = ContinuousClock.now + renderTimeout
+    let webView = try await readyWebView(before: deadline)
     let background = Self.cssColor(Self.background(theme))
-    // A render stuck in the page takes the page with it, which fails the
-    // call below rather than leaving the queue waiting.
-    let timeout = Task { @MainActor [weak self] in
-      try? await Task.sleep(for: .seconds(15))
-      guard !Task.isCancelled, let self, self.webView === webView else { return }
-      webView.stopLoading()
-      self.reset()
-    }
-    defer { timeout.cancel() }
-    let result: Any?
+    // A render stuck in the page takes the page with it and resumes once,
+    // rather than waiting on an un-cancellable WebKit IPC call.
+    let onTimeout = makeTimeoutHandler(for: webView)
+    let renderedSize: CGSize?
     do {
-      result = try await webView.callAsyncJavaScript(
-        "return await window.renderPeleSvg(svg, theme, background)",
-        arguments: ["svg": preparedDiagram.svg, "theme": theme == .dark ? "dark" : "light", "background": background],
-        in: nil, contentWorld: .page
-      )
+      renderedSize = try await Self.withDeadline(deadline, onTimeout: onTimeout) { finish in
+        webView.callAsyncJavaScript(
+          "return await window.renderPeleSvg(svg, theme, background)",
+          arguments: ["svg": preparedDiagram.svg, "theme": theme == .dark ? "dark" : "light", "background": background],
+          in: nil,
+          in: .page
+        ) { result in
+          switch result {
+          case let .success(value):
+            if let values = value as? [String: Any],
+               let width = (values["width"] as? NSNumber)?.doubleValue,
+               let height = (values["height"] as? NSNumber)?.doubleValue {
+              finish(.success(CGSize(width: width, height: height)))
+            } else {
+              finish(.success(nil))
+            }
+          case let .failure(error):
+            finish(.failure(error))
+          }
+        }
+      }
     } catch {
       guard self.webView === webView, (error as? WKError)?.code == .javaScriptExceptionOccurred else {
         throw MermaidRenderError.interrupted
       }
-      await tidy(webView)
+      await tidy(webView, before: deadline)
       throw MermaidRenderError.invalidDiagram
     }
     guard self.webView === webView else { throw MermaidRenderError.interrupted }
-    guard let values = result as? [String: Any],
-          let width = (values["width"] as? NSNumber)?.doubleValue,
-          let height = (values["height"] as? NSNumber)?.doubleValue,
-          width > 0, height > 0
-    else {
-      await tidy(webView)
+    guard let renderedSize, renderedSize.width > 0, renderedSize.height > 0 else {
+      await tidy(webView, before: deadline)
       throw MermaidRenderError.invalidResult
     }
     let measured = preparedDiagram.size
     // The capture covers the diagram, so the view must too.
     webView.frame.size = CGSize(width: max(measured.width, Self.restingSize), height: max(measured.height, Self.restingSize))
-    _ = try? await webView.evaluateJavaScript("0")
+    do {
+      try await Self.withDeadline(deadline, onTimeout: onTimeout) { finish in
+        webView.evaluateJavaScript("0", in: nil, in: .page) { result in
+          switch result {
+          case .success: finish(.success(()))
+          case let .failure(error): finish(.failure(error))
+          }
+        }
+      }
+    } catch {
+      guard self.webView === webView else { throw MermaidRenderError.interrupted }
+    }
+    guard self.webView === webView else { throw MermaidRenderError.interrupted }
     let configuration = WKPDFConfiguration()
     configuration.rect = CGRect(origin: .zero, size: measured)
     let pdf: Data
     do {
-      pdf = try await webView.pdf(configuration: configuration)
+      pdf = try await Self.withDeadline(deadline, onTimeout: onTimeout) { finish in
+        webView.createPDF(configuration: configuration) { finish($0) }
+      }
     } catch {
-      await tidy(webView)
+      await tidy(webView, before: deadline)
       throw self.webView === webView ? error : MermaidRenderError.interrupted
     }
-    await tidy(webView)
+    guard self.webView === webView else { throw MermaidRenderError.interrupted }
+    await tidy(webView, before: deadline)
     return MermaidDiagram(pdf: pdf, size: measured)
   }
 
@@ -236,16 +357,27 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
 
   /// Empties the page and shrinks the view between diagrams, so neither the
   /// last diagram's DOM nor a large backing store outlives its render.
-  private func tidy(_ webView: WKWebView) async {
+  private func tidy(_ webView: WKWebView, before deadline: ContinuousClock.Instant) async {
     guard self.webView === webView else { return }
-    _ = try? await webView.evaluateJavaScript("document.getElementById('diagram').innerHTML = ''")
+    do {
+      try await Self.withDeadline(deadline, onTimeout: makeTimeoutHandler(for: webView)) { finish in
+        self.clearDiagram(webView, finish)
+      }
+    } catch {
+      if self.webView === webView {
+        AppLog.app.debug("Mermaid cleanup failed: code=\((error as NSError).code)")
+      }
+    }
+    guard self.webView === webView else { return }
     webView.frame.size = CGSize(width: Self.restingSize, height: Self.restingSize)
   }
 
-  private func readyWebView() async throws -> WKWebView {
-    if let webView, let pageLoad {
-      try await pageLoad.value
+  private func readyWebView(before deadline: ContinuousClock.Instant) async throws -> WKWebView {
+    if let webView, isPageLoaded {
       return webView
+    }
+    guard deadline > .now else {
+      throw MermaidRenderError.interrupted
     }
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
@@ -263,29 +395,30 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
       window.insertSubview(webView, at: 0)
     }
     self.webView = webView
-    let load = Task { @MainActor in
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        self.loadContinuation = continuation
-        webView.loadHTMLString(Self.page, baseURL: nil)
-      }
-    }
-    pageLoad = load
+    isPageLoaded = false
     do {
-      try await load.value
+      try await Self.withDeadline(deadline, onTimeout: makeTimeoutHandler(for: webView)) { finish in
+        self.loadCompletion = finish
+        self.startLoad(webView)
+      }
     } catch {
-      reset()
+      if self.webView === webView {
+        reset()
+      }
       throw error
     }
+    guard self.webView === webView else { throw MermaidRenderError.interrupted }
+    isPageLoaded = true
     return webView
   }
 
   private func reset() {
+    webView?.stopLoading()
     webView?.navigationDelegate = nil
     webView?.removeFromSuperview()
     webView = nil
-    pageLoad = nil
-    loadContinuation?.resume(throwing: MermaidRenderError.unavailable)
-    loadContinuation = nil
+    isPageLoaded = false
+    finishLoad(throwing: MermaidRenderError.unavailable)
   }
 
   private static func hostWindow() -> UIWindow? {
@@ -303,23 +436,32 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard self.webView === webView else { return }
     finishLoad()
   }
 
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    guard self.webView === webView else { return }
     finishLoad(throwing: error)
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    guard self.webView === webView else { return }
     finishLoad(throwing: error)
   }
 
   private func finishLoad(throwing error: Error? = nil) {
-    if let error { loadContinuation?.resume(throwing: error) } else { loadContinuation?.resume() }
-    loadContinuation = nil
+    let completion = loadCompletion
+    loadCompletion = nil
+    if let error {
+      completion?(.failure(error))
+    } else {
+      completion?(.success(()))
+    }
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    guard self.webView === webView else { return }
     reset()
   }
 

@@ -49,12 +49,20 @@ struct ShellOutputView: View {
       )
     } else if !store.isLoaded {
       ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else if store.isRunning {
+      HStack(spacing: 8) {
+        ProgressView()
+          .controlSize(.small)
+        Text(store.isStopping ? "Stopping…" : "Waiting for output…")
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+      }
+      .padding(.horizontal, 16)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .accessibilityElement(children: .combine)
     } else {
-      ContentUnavailableView(
-        store.isRunning ? "No Output Yet" : "No Output",
-        systemImage: "terminal",
-        description: store.isRunning ? Text("Output appears here as the command writes it.") : nil
-      )
+      ContentUnavailableView("No Output", systemImage: "terminal")
     }
   }
 
@@ -344,10 +352,16 @@ struct ShellOutputTextView: UIViewRepresentable {
       } else {
         // Loaded earlier, or a first render: keep the reader's place.
         let anchor = isFollowing || renderedStart == nil ? nil : firstVisibleCharacter(in: view)
-        let shift = (renderedStart ?? startCursor) - startCursor
+        let byteShift = (renderedStart ?? startCursor) - startCursor
+        let droppedUTF16 = anchor != nil && byteShift < 0
+          ? Self.utf16Length(ofUTF8Prefix: -byteShift, in: storage.mutableString)
+          : 0
         storage.setAttributedString(NSAttributedString(string: text, attributes: attributes))
         rebuilds += 1
-        if let anchor {
+        if let anchor, storage.length > 0 {
+          let shift = byteShift > 0
+            ? Self.utf16Length(ofUTF8Prefix: byteShift, in: storage.mutableString)
+            : -droppedUTF16
           scroll(view, toCharacter: min(max(0, anchor + shift), storage.length - 1))
         }
       }

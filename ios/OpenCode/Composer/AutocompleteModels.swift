@@ -14,23 +14,27 @@ nonisolated struct OpenCodeAutocompleteAgent: Equatable, Hashable, Codable, Send
   var description: String?
   var mode: String = "subagent"
   var hidden: Bool = false
+  /// The model the person's config gives this agent.
+  var model: OpenCodeModelRef?
 
   init(
     id: String? = nil,
     name: String,
     description: String? = nil,
     mode: String = "subagent",
-    hidden: Bool = false
+    hidden: Bool = false,
+    model: OpenCodeModelRef? = nil
   ) {
     self.id = id ?? name
     self.name = name
     self.description = description
     self.mode = mode
     self.hidden = hidden
+    self.model = model
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, name, description, mode, hidden
+    case id, name, description, mode, hidden, model
   }
 
   init(from decoder: any Decoder) throws {
@@ -43,6 +47,8 @@ nonisolated struct OpenCodeAutocompleteAgent: Equatable, Hashable, Codable, Send
     self.description = try container.decodeIfPresent(String.self, forKey: .description)
     self.mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? "subagent"
     self.hidden = try container.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+    // A model this app can't read never costs the whole list.
+    self.model = try? container.decodeIfPresent(OpenCodeModelRef.self, forKey: .model)
   }
 }
 
@@ -51,6 +57,61 @@ nonisolated struct OpenCodeAutocompleteCommand: Equatable, Hashable, Codable, Se
   var id: String { name }
   var name: String
   var description: String?
+
+  /// `/btw`: the app answers it itself, so the server doesn't list it.
+  static let sideQuestion = BuiltinSlashCommand.sideQuestion.command
+}
+
+/// The `/` commands the app runs itself.
+nonisolated enum BuiltinSlashCommand: String, CaseIterable, Sendable {
+  case sideQuestion = "btw"
+
+  var command: OpenCodeAutocompleteCommand {
+    switch self {
+    case .sideQuestion: OpenCodeAutocompleteCommand(name: rawValue, description: "Ask a side question")
+    }
+  }
+}
+
+/// A leading `/name` and the words after it, read only when `name` is a
+/// known command. Paths and unknown words aren't commands.
+nonisolated struct TypedSlashCommand: Equatable, Sendable {
+  enum Target: Equatable, Sendable {
+    case builtin(BuiltinSlashCommand)
+    case server(name: String)
+  }
+
+  let target: Target
+  let arguments: String
+  /// Where `arguments` starts in the parsed text, in UTF-16.
+  let argumentsUTF16Offset: Int
+
+  /// The name runs from the `/` to whitespace or the end and must match a
+  /// known command exactly. The app's own commands win over the server's.
+  init?(parsing text: some StringProtocol, commands: [OpenCodeAutocompleteCommand] = []) {
+    let text = String(text)
+    let body = text.drop(while: \.isWhitespace)
+    guard body.first == "/" else { return nil }
+    let rest = body.dropFirst()
+    let end = rest.firstIndex(where: \.isWhitespace) ?? rest.endIndex
+    let name = String(rest[..<end])
+    guard !name.isEmpty else { return nil }
+    if let builtin = BuiltinSlashCommand(rawValue: name) {
+      target = .builtin(builtin)
+    } else if commands.contains(where: { $0.bareName == name }) {
+      target = .server(name: name)
+    } else {
+      return nil
+    }
+    let words = rest[end...].drop(while: \.isWhitespace)
+    arguments = words.trimmingCharacters(in: .whitespacesAndNewlines)
+    argumentsUTF16Offset = text.utf16.distance(from: text.startIndex, to: words.startIndex)
+  }
+}
+
+nonisolated extension OpenCodeAutocompleteCommand {
+  /// The name the server knows it by.
+  var bareName: String { name.hasPrefix("/") ? String(name.dropFirst()) : name }
 }
 
 /// A file returned by `GET /api/fs/find`.
@@ -162,6 +223,14 @@ nonisolated struct OpenCodeAutocompleteMentions: Equatable, Hashable, Codable, S
   var isEmpty: Bool {
     files.isEmpty && agents.isEmpty && skills.isEmpty
   }
+}
+
+/// A one-shot question (`OpenCodeClient.generate`).
+nonisolated struct OpenCodeGeneration: Equatable, Sendable {
+  var text: String
+  var attachments: [OpenCodeOutgoingAttachment] = []
+  var mentions = OpenCodeAutocompleteMentions()
+  var quotes: [OpenCodeQuote] = []
 }
 
 /// Task-local mentions folded into `OpenCodeClient.promptBody` alongside `PromptPageContext`.
@@ -351,13 +420,34 @@ nonisolated struct AutocompleteTrigger: Equatable, Hashable, Sendable {
     NSRange(location: utf16Start, length: max(0, utf16End - utf16Start))
   }
 
+  static let maxTriggerScanUTF16 = 512
+
   fileprivate static func isWhitespaceUTF16(_ unit: unichar) -> Bool {
-    UnicodeScalar(unit).map(CharacterSet.whitespacesAndNewlines.contains) ?? false
+    if unit < 0x80 {
+      return unit == 0x20 || unit == 0x0A || unit == 0x09 || unit == 0x0D || unit == 0x0B || unit == 0x0C
+    }
+    return UnicodeScalar(unit).map(CharacterSet.whitespacesAndNewlines.contains) ?? false
   }
 
-  private static let openMentionPattern = try! NSRegularExpression(
-    pattern: #"(?:^|\s)@((?:[^\s@]+(?: [^\s@]+)* ?)?)\z"#
-  )
+  private static func isValidOpenMentionQuery(in ns: NSString, start: Int, end: Int) -> Bool {
+    guard start <= end else { return false }
+    var previousWasSpace = true
+    var index = start
+    while index < end {
+      let ch = ns.character(at: index)
+      if ch == 0x40 { return false }
+      if ch == 0x20 {
+        if previousWasSpace { return false }
+        previousWasSpace = true
+      } else if isWhitespaceUTF16(ch) {
+        return false
+      } else {
+        previousWasSpace = false
+      }
+      index += 1
+    }
+    return true
+  }
 
   /// Detects an active `@` (at word start) or `/` (at message start) trigger at
   /// the end of `draft` (or at `caretUTF16Offset` when provided), ignoring
@@ -382,12 +472,18 @@ nonisolated struct AutocompleteTrigger: Equatable, Hashable, Sendable {
       return nil
     }
 
-    let prefix = ns.substring(to: limit)
-
     // 1. `/` at the very start of the message (no chips before it, no whitespace, no second `/`).
-    if chipRanges.isEmpty, prefix.hasPrefix("/") {
-      let body = String(prefix.dropFirst())
-      if !body.contains(where: { $0.isWhitespace || $0 == "/" }) {
+    if chipRanges.isEmpty, ns.character(at: 0) == 0x2F, limit <= Self.maxTriggerScanUTF16 {
+      var isSingleSlashToken = true
+      for idx in 1..<limit {
+        let ch = ns.character(at: idx)
+        if ch == 0x2F || isWhitespaceUTF16(ch) {
+          isSingleSlashToken = false
+          break
+        }
+      }
+      if isSingleSlashToken {
+        let body = limit > 1 ? ns.substring(with: NSRange(location: 1, length: limit - 1)) : ""
         return AutocompleteTrigger(
           mode: .command,
           query: body,
@@ -396,32 +492,37 @@ nonisolated struct AutocompleteTrigger: Equatable, Hashable, Sendable {
           utf16End: limit
         )
       }
-      return nil
     }
 
     // 2. `@` at a word start (start of message or preceded by whitespace) with no
     // whitespace or second `@` after it. An open mention keeps single spaces so
     // multi-word session titles stay searchable (desktop's `inputChanged`).
     if let openMentionKey,
-       let match = openMentionPattern.firstMatch(in: prefix, range: NSRange(location: 0, length: (prefix as NSString).length)) {
-      let queryRange = match.range(at: 1)
-      let atIndex = queryRange.location - 1
-      let candidateRange = NSRange(location: atIndex, length: max(0, limit - atIndex))
-      if "at:\(atIndex)" == openMentionKey,
-         !chipRanges.contains(where: { NSIntersectionRange(candidateRange, $0.range).length > 0 }) {
+       openMentionKey.hasPrefix("at:"),
+       let atIndex = Int(openMentionKey.dropFirst(3)),
+       atIndex >= 0,
+       atIndex < limit,
+       limit - atIndex <= Self.maxTriggerScanUTF16,
+       ns.character(at: atIndex) == 0x40,
+       atIndex == 0 || isWhitespaceUTF16(ns.character(at: atIndex - 1)),
+       isValidOpenMentionQuery(in: ns, start: atIndex + 1, end: limit) {
+      let candidateRange = NSRange(location: atIndex, length: limit - atIndex)
+      if !chipRanges.contains(where: { NSIntersectionRange(candidateRange, $0.range).length > 0 }) {
+        let query = ns.substring(with: NSRange(location: atIndex + 1, length: limit - atIndex - 1))
         return AutocompleteTrigger(
           mode: .mention,
-          query: (prefix as NSString).substring(with: queryRange),
-          key: "at:\(atIndex)",
+          query: query,
+          key: openMentionKey,
           utf16Start: atIndex,
           utf16End: limit
         )
       }
     }
-    let prefixNS = prefix as NSString
-    var scan = prefixNS.length
-    while scan > 0 {
-      let ch = prefixNS.character(at: scan - 1)
+
+    let floor = max(0, limit - Self.maxTriggerScanUTF16)
+    var scan = limit
+    while scan > floor {
+      let ch = ns.character(at: scan - 1)
       if isWhitespaceUTF16(ch) {
         return nil
       }
@@ -431,9 +532,9 @@ nonisolated struct AutocompleteTrigger: Equatable, Hashable, Sendable {
         guard !chipRanges.contains(where: { NSIntersectionRange(candidateRange, $0.range).length > 0 }) else {
           return nil
         }
-        let isWordStart = atIndex == 0 || isWhitespaceUTF16(prefixNS.character(at: atIndex - 1))
+        let isWordStart = atIndex == 0 || isWhitespaceUTF16(ns.character(at: atIndex - 1))
         guard isWordStart else { return nil }
-        let query = prefixNS.substring(from: scan)
+        let query = ns.substring(with: NSRange(location: scan, length: limit - scan))
         guard !query.contains("@") else { return nil }
         return AutocompleteTrigger(
           mode: .mention,
@@ -552,7 +653,11 @@ nonisolated enum AutocompleteFuzzy {
     return scored.map(\.item)
   }
 
+  /// How many files an `@` lists, as desktop's `/api/fs/find` limit.
+  static let fileLimit = 50
+
   /// Builds the ordered row list for `mode` and `query` matching `model.js` `rowsFor`/`displayRows`.
+  /// Every matching command, skill and subagent lists, and the best `fileLimit` files.
   static func displayRows(
     mode: AutocompleteTrigger.Mode,
     query: String,
@@ -560,11 +665,10 @@ nonisolated enum AutocompleteFuzzy {
     agents: [OpenCodeAutocompleteAgent],
     files: [OpenCodeAutocompleteFile],
     commands: [OpenCodeAutocompleteCommand],
-    sessions: [OpenCodeAutocompleteSession] = [],
-    limit: Int = 8
+    sessions: [OpenCodeAutocompleteSession] = []
   ) -> [AutocompleteItem] {
     let rows = fixedRows(
-      mode: mode, query: query, skills: skills, agents: agents, files: files, commands: commands, limit: limit
+      mode: mode, query: query, skills: skills, agents: agents, files: files, commands: commands
     )
     guard mode == .mention else { return rows }
     // Sessions come already title-matched (`OpenCodeAutocompleteSession.matches`).
@@ -586,43 +690,44 @@ nonisolated enum AutocompleteFuzzy {
     skills: [OpenCodeAutocompleteSkill],
     agents: [OpenCodeAutocompleteAgent],
     files: [OpenCodeAutocompleteFile],
-    commands: [OpenCodeAutocompleteCommand],
-    limit: Int
+    commands: [OpenCodeAutocompleteCommand]
   ) -> [AutocompleteItem] {
     let pool: [AutocompleteItem]
+    let fileRows: [AutocompleteItem]
     switch mode {
     case .command:
-      pool = commands.map(AutocompleteItem.command)
+      let builtins = BuiltinSlashCommand.allCases.map(\.command)
+      fileRows = []
+      pool = commands.isEmpty
+        ? []
+        : (builtins + commands.filter { BuiltinSlashCommand(rawValue: $0.bareName) == nil }).map(AutocompleteItem.command)
     case .mention:
+      fileRows = files.prefix(query.isEmpty ? fileLimit : files.count).map(AutocompleteItem.file)
       pool = skills.map(AutocompleteItem.skill)
         + agents.filter { !$0.hidden && $0.mode != "primary" }.map(AutocompleteItem.agent)
-        + files.map(AutocompleteItem.file)
-    }
-
-    let matched: [AutocompleteItem]
-    if query.isEmpty {
-      matched = Array(pool.prefix(limit))
-    } else {
-      let filtered = results(pool, query: query)
-      if filtered.isEmpty {
-        matched = [.empty(query: query)]
-      } else {
-        let fileMatches = mode == .mention ? files.map(AutocompleteItem.file) : []
-        var combined = Array(filtered.prefix(limit))
-        // If `findFiles` returned server-matched files that already match the query
-        // by path/name, ensure they are included in the pool; if a file came back from
-        // `/api/fs/find` whose path matched on the server, keep it even if fuzzy score is low.
-        if mode == .mention, !fileMatches.isEmpty {
-          for fileItem in fileMatches where !combined.contains(where: { $0.id == fileItem.id }) && combined.count < limit {
-            combined.append(fileItem)
-          }
-        }
-        matched = combined
-      }
     }
 
     // In `bottom` order, index 0 is the best match and sits nearest the composer
     // (at the bottom of the vertical stack).
+    if query.isEmpty { return pool + fileRows }
+    let ranked = results(pool + fileRows, query: query)
+    if ranked.isEmpty { return [.empty(query: query)] }
+    var filesLeft = fileLimit
+    var matched = ranked.filter { row in
+      guard row.kind == .file else { return true }
+      filesLeft -= 1
+      return filesLeft >= 0
+    }
+    // If `findFiles` returned server-matched files that already match the query
+    // by path/name, ensure they are included in the pool; if a file came back from
+    // `/api/fs/find` whose path matched on the server, keep it even if fuzzy score is low.
+    if filesLeft > 0, !fileRows.isEmpty {
+      var listed = Set(matched.map(\.id))
+      for fileRow in fileRows where filesLeft > 0 && listed.insert(fileRow.id).inserted {
+        matched.append(fileRow)
+        filesLeft -= 1
+      }
+    }
     return matched
   }
 }
@@ -645,16 +750,15 @@ nonisolated enum ComposerAutocompleteDraftResolution: Equatable, Sendable {
   case command(CommandExecution)
   case prompt(PromptAugmentation)
 
+  /// A leading command chip runs its command. Without one, a typed `/name`
+  /// runs the command of that name among `commands`.
   static func resolve(
     draft: String,
     sentPromptText: String? = nil,
-    chips: [ComposerAutocompleteChip]
+    chips: [ComposerAutocompleteChip],
+    commands: [OpenCodeAutocompleteCommand] = []
   ) -> ComposerAutocompleteDraftResolution {
     let resolved = AutocompleteTrigger.resolvedChipRanges(in: draft, chips: chips)
-    guard !resolved.isEmpty else {
-      return .prompt(.init(mentions: .init()))
-    }
-
     let ns = draft as NSString
     var leadingTrimUTF16 = 0
     while leadingTrimUTF16 < ns.length, AutocompleteTrigger.isWhitespaceUTF16(ns.character(at: leadingTrimUTF16)) {
@@ -664,22 +768,22 @@ nonisolated enum ComposerAutocompleteDraftResolution: Equatable, Sendable {
     if let first = resolved.first,
        first.range.location == leadingTrimUTF16,
        case let .command(command) = first.chip.item.payload {
-      let name = command.name.hasPrefix("/") ? String(command.name.dropFirst()) : command.name
       var argStart = NSMaxRange(first.range)
       while argStart < ns.length, AutocompleteTrigger.isWhitespaceUTF16(ns.character(at: argStart)) {
         argStart += 1
       }
       let argumentsText = ns.substring(from: argStart).trimmingCharacters(in: .whitespacesAndNewlines)
-      let built = buildMentions(
-        entries: Array(resolved.dropFirst()),
-        in: argumentsText,
-        prefixDelta: -argStart
-      )
-      return .command(CommandExecution(
-        name: name,
-        argumentsText: built.text,
-        mentions: built.mentions
-      ))
+      return execute(command.bareName, arguments: argumentsText, at: argStart, entries: Array(resolved.dropFirst()))
+    }
+
+    if !commands.isEmpty,
+       let typed = TypedSlashCommand(parsing: draft, commands: commands),
+       case let .server(name) = typed.target {
+      return execute(name, arguments: typed.arguments, at: typed.argumentsUTF16Offset, entries: resolved)
+    }
+
+    guard !resolved.isEmpty else {
+      return .prompt(.init(mentions: .init()))
     }
 
     let trimmedDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -696,6 +800,16 @@ nonisolated enum ComposerAutocompleteDraftResolution: Equatable, Sendable {
       prefixDelta: prefixDelta
     )
     return .prompt(PromptAugmentation(mentions: built.mentions, text: built.text == targetText ? nil : built.text))
+  }
+
+  private static func execute(
+    _ name: String,
+    arguments: String,
+    at offset: Int,
+    entries: [(chip: ComposerAutocompleteChip, range: NSRange)]
+  ) -> ComposerAutocompleteDraftResolution {
+    let built = buildMentions(entries: entries, in: arguments, prefixDelta: -offset)
+    return .command(CommandExecution(name: name, argumentsText: built.text, mentions: built.mentions))
   }
 
   /// The draft text for a sent `text`: each session chip's `@session:<id>`

@@ -22,6 +22,12 @@
     <string name="drawer_new_session">Yeni sessiya</string>
     <string name="drawer_start_voice_call_description">Səsli zəng başlat</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Sessiyalar</string>
+    <string name="drawer_shortcut_search">Sessiyaları axtar</string>
+    <string name="drawer_shortcut_previous">Əvvəlki sessiya</string>
+    <string name="drawer_shortcut_next">Növbəti sessiya</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Arxivlənmiş</string>
     <string name="drawer_archived_search_placeholder">Arxivdə axtar</string>
@@ -38,20 +44,30 @@
     <string name="drawer_mark_as_unread">Oxunmamış kimi işarələ</string>
     <string name="drawer_mute">Səssizə al</string>
     <string name="drawer_unmute">Səsi aç</string>
-    <string name="drawer_hide">Gizlət</string>
     <string name="drawer_unhide">Göstər</string>
     <string name="drawer_move_up">Yuxarı keçir</string>
     <string name="drawer_move_down">Aşağı keçir</string>
 
     <!-- Section headers, shortcut rows and list footer -->
     <string name="drawer_section_pinned">Bərkidilmiş</string>
-    <string name="drawer_section_recents">Son istifadə olunanlar</string>
-    <string name="drawer_section_open">Açıq</string>
-    <string name="drawer_section_today">Bu gün</string>
-    <string name="drawer_section_older">Daha əvvəl</string>
-    <string name="drawer_show_all">Hamısını göstər</string>
-    <string name="drawer_all_projects">Bütün layihələr</string>
+    <string name="drawer_section_recent">Son istifadə olunanlar</string>
+    <string name="drawer_section_unread">Oxunmamış</string>
+    <string name="drawer_section_running">İşləyir</string>
+    <string name="drawer_section_projects">Layihələr</string>
+    <string name="drawer_section_collapsed_state">Yığılıb</string>
+    <string name="drawer_section_expanded_state">Genişləndirilib</string>
+    <plurals name="drawer_show_more">
+        <item quantity="one">Daha %1$d göstər</item>
+        <item quantity="other">Daha %1$d göstər</item>
+    </plurals>
     <string name="drawer_new_session_in_project">%1$s layihəsində yeni sessiya</string>
+    <string name="drawer_list_options">Siyahı seçimləri</string>
+    <string name="drawer_list_options_group_by">Qruplaşdır</string>
+    <string name="drawer_list_options_show">Göstər</string>
+    <string name="drawer_list_options_time">Vaxt</string>
+    <string name="drawer_list_options_project_subtitle">Layihəyə görə qruplaşdırıldıqda gizlədilir</string>
+    <string name="drawer_list_options_count">Sessiya sayı</string>
+    <string name="drawer_list_options_count_subtitle">Yığılmış bölmələrdə</string>
     <plurals name="drawer_catch_up_session_count">
         <item quantity="one">%1$d sessiya</item>
         <item quantity="other">%1$d sessiya</item>
@@ -79,11 +95,6 @@
         <item quantity="other">%1$d sessiya silinsin?</item>
     </plurals>
     <string name="drawer_delete_sessions_message">Bu sessiyalar bütün müştərilər üçün serverdən silinəcək.</string>
-
-    <!-- Inbox Sidebar -->
-    <string name="drawer_inbox_needs_input">Müdaxiləniz lazımdır</string>
-    <string name="drawer_inbox_working">İşləyir</string>
-    <string name="drawer_inbox_unread">Oxunmamış</string>
 
     <!-- Drawer button -->
     <string name="drawer_button_open_sessions_description">Sessiyaları aç</string>
@@ -142,6 +153,7 @@
         <item quantity="one">%1$d sessiya silinə bilmədi</item>
         <item quantity="other">%1$d sessiya silinə bilmədi</item>
     </plurals>
+    <string name="drawer_rename_session_error">“%1$s” yenidən adlandırıla bilmədi</string>
     <string name="drawer_archive_error">“%1$s” arxivlənə bilmədi</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">%1$d sessiya arxivlənə bilmədi</item>

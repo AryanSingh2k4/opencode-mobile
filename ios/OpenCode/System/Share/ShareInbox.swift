@@ -1,6 +1,5 @@
 import ComposableArchitecture
 import Foundation
-import Intents
 
 /// The app's side of the share extension handoff (see ShareHandoff.swift).
 nonisolated struct ShareInboxClient: Sendable {
@@ -21,6 +20,8 @@ nonisolated struct ShareInboxClient: Sendable {
   var donateSuggestion: @Sendable (_ serverID: String, _ sessionID: String, _ title: String) -> Void = { _, _, _ in }
   /// Takes deleted sessions out of the suggestions.
   var removeSuggestions: @Sendable (_ serverID: String, _ sessionIDs: [String]) -> Void = { _, _ in }
+  /// Mirrors the Share Sheet Dictation experiment into the App Group defaults.
+  var syncDictation: @Sendable (_ enabled: Bool) -> Void = { _ in }
 }
 
 nonisolated private let targetsQueue = DispatchQueue(label: "ai.opencode.share-targets", qos: .utility)
@@ -28,13 +29,27 @@ nonisolated private let targetsQueue = DispatchQueue(label: "ai.opencode.share-t
 nonisolated extension ShareInboxClient: DependencyKey {
   static let liveValue = Self.live(credentials: .live)
 
+  /// Written next to `ShareTargets.fileURL` once legacy pre-groupIdentifier
+  /// suggestions have been cleared, so later removals stay scoped to one server.
+  static let legacySuggestionsMarkerName = "share-suggestions-v2"
+
   /// One serial `queue` for every write and removal, so they land in order,
   /// and keychain reads stay off the main thread.
-  static func live(credentials store: ShareCredentialStore, queue: DispatchQueue? = nil, targetsURL: URL? = nil) -> Self {
+  static func live(
+    credentials store: ShareCredentialStore,
+    queue: DispatchQueue? = nil,
+    targetsURL: URL? = nil,
+    removeAllSuggestions: @escaping @Sendable () async -> Bool = { await ShareSuggestion.removeAll() },
+    removeServerSuggestions: @escaping @Sendable (_ serverKey: String, _ sessionIDs: [String]) async -> Void = { serverKey, sessionIDs in
+      await ShareSuggestion.removeServer(serverKey: serverKey)
+      await ShareSuggestion.remove(serverKey: serverKey, sessionIDs: sessionIDs)
+    }
+  ) -> Self {
     let queue = queue ?? targetsQueue
     // Only this client writes the file: leaving the app republishes
     // targets that are usually the ones already there.
     let written = LockIsolated<ShareTargets?>(nil)
+    let legacyWipeInFlight = LockIsolated(false)
     return Self(
       consume: {
         ShareHandoffStore.live?.consumeAll(now: Date(), filesDirectory: ComposerFileStaging.directory) ?? []
@@ -52,15 +67,42 @@ nonisolated extension ShareInboxClient: DependencyKey {
         queue.async { ShareCredentials.publish(credentials, to: store, keepsCallback: keepsCallback) }
       },
       removeTargets: { serverID in
+        let serverKey = ShareConversation.serverKey(for: serverID)
         queue.async {
           if store.load()?.serverID == serverID { store.remove() }
           let url = targetsURL ?? ShareTargets.fileURL
-          guard ShareTargets.load(from: url)?.serverID == serverID else { return }
-          ShareTargets.remove(at: url)
-          written.setValue(nil)
+          let legacySessionIDs: [String]
+          if let existing = ShareTargets.load(from: url), existing.serverID == serverID {
+            legacySessionIDs = existing.sessions.map(\.id)
+            ShareTargets.remove(at: url)
+            written.setValue(nil)
+          } else {
+            legacySessionIDs = []
+          }
+          let markerURL = url.deletingLastPathComponent().appending(component: Self.legacySuggestionsMarkerName)
+          let shouldWipeLegacy: Bool
+          if !legacyWipeInFlight.value, !FileManager.default.fileExists(atPath: markerURL.path) {
+            legacyWipeInFlight.setValue(true)
+            shouldWipeLegacy = true
+          } else {
+            shouldWipeLegacy = false
+          }
+          Task.detached(priority: .utility) {
+            guard shouldWipeLegacy else {
+              await removeServerSuggestions(serverKey, legacySessionIDs)
+              return
+            }
+            if await removeAllSuggestions() {
+              queue.async {
+                Self.writeLegacySuggestionsMarker(at: markerURL)
+                legacyWipeInFlight.setValue(false)
+              }
+            } else {
+              queue.async { legacyWipeInFlight.setValue(false) }
+              await removeServerSuggestions(serverKey, legacySessionIDs)
+            }
+          }
         }
-        // Suggestions can't be found by server; they come back as sessions open.
-        Task.detached(priority: .utility) { try? await INInteraction.deleteAll() }
       },
       donateSuggestion: { serverID, sessionID, title in
         Task.detached(priority: .utility) {
@@ -71,8 +113,25 @@ nonisolated extension ShareInboxClient: DependencyKey {
         Task.detached(priority: .utility) {
           await ShareSuggestion.remove(serverKey: ShareConversation.serverKey(for: serverID), sessionIDs: sessionIDs)
         }
+      },
+      syncDictation: { enabled in
+        queue.async {
+          ShareDictationSettings.sync(enabled)
+#if DEBUG
+          ShareDictationSettings.syncLabScriptFromEnvironment()
+#endif
+        }
       }
     )
+  }
+
+  private static func writeLegacySuggestionsMarker(at url: URL) {
+    guard FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path) else { return }
+    do {
+      try ProtectedFile.write(Data(), to: url)
+    } catch {
+      AppLog.app.error("Couldn’t write share suggestions marker")
+    }
   }
 
   static let testValue = Self(
@@ -92,7 +151,7 @@ nonisolated extension ShareCredentials {
     if keepsCallback, credentials.callbackURL == nil, let stored, stored.serverID == credentials.serverID {
       credentials.callbackURL = stored.callbackURL
     }
-    guard stored != credentials else { return }
+    guard stored != credentials || store.needsMigration(credentials.serverID) else { return }
     store.save(credentials)
   }
 }
@@ -114,6 +173,7 @@ nonisolated struct SharedComposerDraft: Equatable, Sendable {
   var parkedFiles: [ComposerFileAttachment] = []
   var location: SharedLocation?
   var chips: [ComposerAutocompleteChip] = []
+  var quotes: [ComposerQuote] = []
   /// Where a New Session draft should start.
   var projectID: String?
   /// Continue in OpenCode: the composer takes the keyboard when it opens.
@@ -135,6 +195,7 @@ nonisolated struct SharedComposerDraft: Equatable, Sendable {
     parkedFiles: [ComposerFileAttachment] = [],
     location: SharedLocation? = nil,
     chips: [ComposerAutocompleteChip] = [],
+    quotes: [ComposerQuote] = [],
     projectID: String? = nil
   ) {
     self.text = text
@@ -143,6 +204,7 @@ nonisolated struct SharedComposerDraft: Equatable, Sendable {
     self.parkedFiles = parkedFiles
     self.location = location
     self.chips = chips
+    self.quotes = quotes
     self.projectID = projectID
   }
 
@@ -172,6 +234,7 @@ nonisolated struct SharedComposerDraft: Equatable, Sendable {
     parkedFiles.append(contentsOf: other.parkedFiles)
     location = other.location ?? location
     chips.appendUnique(other.chips)
+    quotes.append(contentsOf: other.quotes)
     projectID = other.projectID ?? projectID
     focusesComposer = focusesComposer || other.focusesComposer
     send = !sending || !allSend ? nil : wasEmpty ? other.send : Send()
@@ -179,7 +242,7 @@ nonisolated struct SharedComposerDraft: Equatable, Sendable {
   }
 
   var isEmpty: Bool {
-    text.isEmpty && attachments.isEmpty && files.isEmpty && parkedFiles.isEmpty && location == nil
+    text.isEmpty && attachments.isEmpty && files.isEmpty && parkedFiles.isEmpty && location == nil && quotes.isEmpty
   }
 
   static func joined(_ first: String, _ second: String) -> String {
@@ -233,6 +296,7 @@ extension SessionFeature.State {
       parked.files.append(contentsOf: newFiles)
       parked.location = shared.location ?? parked.location
       parked.chips.appendUnique(shared.chips)
+      parked.quotes.append(contentsOf: shared.quotes)
       parkedComposer = parked
     } else {
       if hasLiveDictation {
@@ -244,6 +308,7 @@ extension SessionFeature.State {
       pendingFiles.append(contentsOf: newFiles)
       pendingLocation = shared.location ?? pendingLocation
       autocomplete.chips.appendUnique(shared.chips)
+      pendingQuotes.append(contentsOf: shared.quotes)
     }
     clearEditedUndoDraft()
     unstartedUploadIDs.append(contentsOf: shared.files.map(\.id))

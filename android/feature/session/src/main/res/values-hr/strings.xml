@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">Prikaži izlaz ljuske</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">Prikaži cilj</string>
+    <string name="session_goal_capsule">Cilj</string>
     <string name="session_goal_following">Praćenje cilja</string>
     <string name="session_goal_paused">Cilj je pauziran</string>
     <string name="session_goal_reached">Cilj je postignut</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">Nepročitano</string>
     <string name="session_mute">Utišaj</string>
     <string name="session_muted">Utišano</string>
+    <string name="session_open_at_launch">Otvori pri pokretanju</string>
     <string name="session_compact">Sažmi</string>
     <string name="session_fork">Odvoji u novu sesiju</string>
     <string name="session_toggle_on_description">Uključeno</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">Otvori fotografiju preko cijelog zaslona</string>
     <string name="session_attachment_image_description">Slikovni privitak %1$d</string>
     <string name="session_attachment_video_description">Videoprivitak %1$d</string>
+    <string name="session_attachment_video_file_description">Videoprivitak %1$s</string>
+    <string name="session_attachment_open_video_label">Reproduciraj videozapis preko cijelog zaslona</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">Vaš vlastiti odgovor</string>
     <string name="session_answer_own_type_label">Upišite ili izdiktirajte svoj odgovor</string>
@@ -140,6 +144,7 @@
     <string name="session_message_placeholder">Poruka</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">Povratak na glavnu sesiju</string>
+    <string name="session_subagent_main_session">Glavna sesija</string>
     <string name="session_header_open_from_catch_up_label">Otvori sesiju i napusti pregled novosti</string>
     <string name="session_header_show_details_label">Prikaži pojedinosti sesije</string>
     <string name="session_header_idle_description">U mirovanju</string>
@@ -168,9 +173,8 @@
     <string name="session_shell_load_earlier">Učitaj ranije</string>
     <string name="session_shell_output_unavailable_title">Izlaz nije dostupan</string>
     <string name="session_shell_output_unavailable_message">Poslužitelj više nema izlaz ove ljuske.</string>
-    <string name="session_shell_no_output_yet_title">Još nema izlaza</string>
     <string name="session_shell_no_output_title">Nema izlaza</string>
-    <string name="session_shell_no_output_yet_message">Izlaz se ovdje prikazuje dok ga naredba ispisuje.</string>
+    <string name="session_shell_waiting_for_output">Čeka se izlaz…</string>
     <string name="session_shell_status_stopping">Zaustavljanje…</string>
     <string name="session_shell_status_unavailable">Nedostupno</string>
     <string name="session_shell_status_interrupted">Prekinut</string>
@@ -229,6 +233,11 @@
         <item quantity="few">%1$d skripte</item>
         <item quantity="other">%1$d skripti</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="one">%1$d u pozadini</item>
+        <item quantity="few">%1$d u pozadini</item>
+        <item quantity="other">%1$d u pozadini</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">%1$d s</string>
     <string name="session_background_work_elapsed_minutes">%1$d min %2$s s</string>
@@ -247,6 +256,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">Ponovno povezivanje s %1$s…</string>
+    <string name="session_call_reconnecting">Ponovno povezivanje…</string>
     <string name="session_server_connect_failed">Nije moguće povezati se s %1$s</string>
     <string name="session_server_sign_in_failed">Nije moguće prijaviti se na %1$s</string>
     <string name="session_server_pair_again">Ponovno uparivanje</string>
@@ -276,6 +286,7 @@
     <string name="session_undo_message_failed">Nije moguće poništiti poruku: %1$s</string>
     <string name="session_revert_failed">Nije moguće vratiti</string>
     <string name="session_revert_failed_details">Nije moguće vratiti: %1$s</string>
+    <string name="session_request_reply_refused">Poslužitelj je odbio ovaj odgovor</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">Nije moguće preimenovati sesiju</string>
@@ -315,6 +326,9 @@
     <string name="session_starter_project_purpose">Čemu služi ovaj projekt?</string>
     <string name="session_starter_code_tour">Ukratko me provedi kroz kod</string>
     <string name="session_starter_recent_changes">Što se ovdje nedavno promijenilo?</string>
+    <string name="session_starter_get_set_up">Pomozi mi postaviti OpenCode</string>
+    <string name="session_starter_what_can_you_do">U čemu mi možeš pomoći?</string>
+    <string name="session_starter_organize_plan">Pomozi mi organizirati popis ili plan</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">Nije moguće osvježiti izlaz</string>

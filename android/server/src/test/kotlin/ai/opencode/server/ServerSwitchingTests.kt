@@ -4,6 +4,7 @@ import ai.opencode.core.testing.TestIsolationRule
 import kotlinx.serialization.json.Json
 import okhttp3.Request
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -14,6 +15,48 @@ class ServerSwitchingTests {
     @get:Rule val isolation = TestIsolationRule()
 
     // MARK: Names
+
+    @Test
+    fun serverAddressesDropTrailingSlashesButKeepASavedSpelling() {
+        val address = ServerAddress.of("  http://box.example:4096// ")
+        assertEquals("http://box.example:4096", address.url)
+        assertEquals("http://", ServerAddress.of("http://").url)
+        assertEquals("http://box.example:4096", address.keepingSpelling(listOf("http://other.example/")))
+        assertEquals("http://box.example:4096/", address.keepingSpelling(listOf("http://box.example:4096/")))
+        assertEquals("http://box.example:4096/", address.keepingSpelling(listOf("http://box.example:4096/", "http://box.example:4096")))
+        assertEquals("http://box.example:4096", address.keepingSpelling(listOf("http://box.example:4096", "http://box.example:4096/")))
+    }
+
+    @Test
+    fun aTrailingSlashDoesNotHideTheSameServer() {
+        val saved = OpenCodeServer(url = "http://box.example:4096/", username = "opencode", password = "old", name = "Box")
+        val paired = OpenCodeServer(url = "http://box.example:4096", username = "opencode", password = "new")
+        assertTrue(paired.supersedes(saved))
+        assertTrue(saved.supersedes(paired))
+        assertEquals("Box", paired.keepingLocalSettings(listOf(saved)).name)
+        assertFalse(paired.isNewComputer(listOf(saved)))
+        assertFalse(paired.copy(url = "http://other.example", alternateURLs = listOf(paired.url)).isNewComputer(listOf(saved)))
+        assertFalse(paired.copy(url = "http://other.example").supersedes(saved))
+    }
+
+    @Test
+    fun rePairingKeepsTheSavedSpellingOfEveryAddress() {
+        val saved = OpenCodeServer(url = "http://box:4096/", username = "opencode", password = "old")
+        val paired = OpenCodeServer(url = "http://box:4096", username = "opencode", password = "new", preferredURLs = listOf("http://box:4096"))
+        val kept = paired.keepingLocalSettings(listOf(saved))
+        assertEquals(saved.persistenceID, kept.persistenceID)
+        assertEquals(paired.copy(url = saved.url, preferredURLs = listOf(saved.url)), kept)
+
+        val lan = "http://192.168.1.20:4096"
+        val several = saved.copy(alternateURLs = listOf("$lan/"))
+        val swapped = paired.copy(url = lan, alternateURLs = listOf(paired.url), preferredURLs = listOf(lan, paired.url))
+        val keptSeveral = swapped.keepingLocalSettings(listOf(several))
+        assertEquals(several.persistenceID, keptSeveral.persistenceID)
+        assertEquals(swapped.copy(url = "$lan/", alternateURLs = listOf(saved.url), preferredURLs = listOf("$lan/", saved.url)), keptSeveral)
+
+        val grown = paired.copy(alternateURLs = listOf("http://other.example/"))
+        assertEquals(grown.copy(url = saved.url, preferredURLs = listOf(saved.url)), grown.keepingLocalSettings(listOf(saved)))
+    }
 
     @Test
     fun friendlyNamesNeverShowAnAddress() {
@@ -79,6 +122,37 @@ class ServerSwitchingTests {
     }
 
     @Test
+    fun aReportedHostnameReadsAsTheMachinesName() {
+        assertEquals("Olive Box", OpenCodeServer.displayName(fromHostname = "olive-box"))
+        assertEquals("MacBook Pro", OpenCodeServer.displayName(fromHostname = "MacBook-Pro.local."))
+        assertEquals("Dev Server", OpenCodeServer.displayName(fromHostname = "dev_server.tail1234.ts.net"))
+        assertEquals("Box", OpenCodeServer.displayName(fromHostname = "‮box\u0007"))
+        for (hostname in listOf(
+            "   ", "localhost", "localhost.localdomain", "192.168.1.5", "::1", "ip-10-0-0-5",
+            "ip-172-31-42-9.us-east-2.compute.internal", "IP-192-168-0-1", "18272ed1b352d8aa.opentunnel.xyz",
+        )) {
+            assertNull(hostname, OpenCodeServer.displayName(fromHostname = hostname))
+        }
+        // A saved server from before the field still decodes.
+        val old = """{"url":"https://18272ed1b352d8aa.opentunnel.xyz","username":"opencode","password":"pw"}"""
+        assertNull(Json.decodeFromString(OpenCodeServer.serializer(), old).reportedHostname)
+    }
+
+    @Test
+    fun anOpenTunnelAddressIsNeverTheName() {
+        fun server(others: List<String> = emptyList()) =
+            OpenCodeServer(url = "https://18272ed1b352d8aa.opentunnel.xyz", username = "opencode", password = "", alternateURLs = others)
+        assertEquals("OpenCode Server", server().defaultName)
+        assertEquals("OpenCode Server", server().friendlyName(among = emptyList()))
+        assertEquals("OpenCode Server", OpenCodeServer.machineName("3383b70c52f321fe.r7anizd3zqwm.opentunnel.xyz:443"))
+        assertEquals("OpenCode Server", server(listOf("http://192.168.1.20:4096")).friendlyName(among = emptyList()))
+        assertEquals("olive-box", server(listOf("https://olive-box.exe.xyz")).defaultName)
+        assertEquals("Olive Box", server(listOf("https://olive-box.exe.xyz")).friendlyName(among = emptyList()))
+        assertEquals("devbox", server(listOf("https://devbox.example.com")).defaultName)
+        assertEquals("Devbox", server(listOf("https://devbox.example.com")).friendlyName(among = emptyList()))
+    }
+
+    @Test
     fun aChosenNameWinsAndABlankOneFallsBack() {
         var server = OpenCodeServer(url = "http://basebook.local:4096", username = "opencode", password = "", name = "  Work Mac ")
         assertEquals("Work Mac", server.displayName)
@@ -99,6 +173,28 @@ class ServerSwitchingTests {
         assertEquals(named, roundTrip)
         // Neither changes which saved entry this is.
         assertEquals(server.persistenceID, named.persistenceID)
+    }
+
+    @Test
+    fun persistenceIDSurvivesSerializationAndFollowsCopy() {
+        val single = OpenCodeServer(url = "http://b.example", username = "user", password = "pw")
+        assertEquals(listOf("http://b.example"), single.candidateURLs)
+        assertEquals("user|http://b.example", single.persistenceID)
+
+        val several = single.copy(alternateURLs = listOf("http://a.example", "http://b.example", "http://a.example"))
+        assertEquals(listOf("http://b.example", "http://a.example"), several.candidateURLs)
+        assertEquals("user|http://a.example|http://b.example", several.persistenceID)
+        assertEquals("other|http://b.example", single.copy(username = "other").persistenceID)
+        assertEquals("user|http://c.example", single.copy(url = "http://c.example").persistenceID)
+
+        val encoded = Json.encodeToString(OpenCodeServer.serializer(), several)
+        assertEquals("""{"url":"http://b.example","username":"user","password":"pw","alternateURLs":["http://a.example","http://b.example","http://a.example"]}""", encoded)
+        val decoded = Json.decodeFromString(OpenCodeServer.serializer(), encoded)
+        assertEquals(several, decoded)
+        assertEquals(several.hashCode(), decoded.hashCode())
+        assertEquals(several.candidateURLs, decoded.candidateURLs)
+        assertEquals(several.persistenceID, decoded.persistenceID)
+        assertEquals(single.persistenceID, Json.decodeFromString(OpenCodeServer.serializer(), Json.encodeToString(OpenCodeServer.serializer(), single)).persistenceID)
     }
 
     @Test

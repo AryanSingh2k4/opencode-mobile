@@ -1,13 +1,6 @@
 import ComposableArchitecture
 import Foundation
 
-/// The Working line's manual Move to Background action (and its VoiceOver
-/// action). Off for now: a steer moves blocking work on its own (Move to
-/// Background When Steering), so offering it too adds nothing.
-enum MoveToBackground {
-  static let showsManualAction = false
-}
-
 @Reducer
 struct SessionFeature {
   static let initialFetchLimit = 30
@@ -88,6 +81,10 @@ struct SessionFeature {
     var isLoading: Bool
     var initialTranscriptRequestIsExternal = false
     var initialTranscriptIsFresh = false
+    /// An uncached open defers its `POST /view` receipt until the first
+    /// transcript frame renders so `GET /message` keeps the connection and a
+    /// failed load never marks the session viewed.
+    @ObservationStateIgnored var awaitsInitialViewReceipt = false
     /// `PerfTimeline`'s revision of the last REST window applied, carried to
     /// the transcript so it can report that window rendered. Always nil
     /// unless measuring.
@@ -97,7 +94,11 @@ struct SessionFeature {
     var refresh: Refresh?
     var streamIsHealthy = false
     /// The cadence of the running pending-work poll; nil while it is stopped.
-    var pendingWorkPollSeconds: Int?
+    var pendingWorkPollSeconds: Int? {
+      didSet { if pendingWorkPollSeconds == nil { pendingWorkPollTarget.clear() } }
+    }
+    /// Cadence, family IDs, and extra directories captured by the active pending-work poll.
+    @ObservationStateIgnored var pendingWorkPollTarget = PendingWorkPollTarget()
     var watchdogSchedule: WatchdogSchedule?
     /// When the watchdog would have read had a cover not paused it (nil: none
     /// was armed); the uncover reads the transcript only once that's passed
@@ -111,6 +112,9 @@ struct SessionFeature {
     var projectedMessageIDs: Set<String> = []
     var lastProjectedMessageID: String?
     var resync: ResyncState?
+    /// Opened by a tap in the drawer with Quick Session Opening: its rows may
+    /// follow the header by a frame (`TranscriptListViewController+Opening`).
+    var opensInSteps = false
     var refreshFailed = false
     var loadError: String?
     var visibleLimit = SessionFeature.baseVisibleLimit
@@ -278,6 +282,8 @@ struct SessionFeature {
     /// Bumped when something asks for the keyboard in this composer (a
     /// share continued in the app); the view focuses the field on a change.
     var composerFocusRequest = 0
+    /// Set to a newly added quote's ID so the view opens its comment box.
+    var quoteCommentRequest: String?
     /// A Send Later share the composer took while empty: Home sends it
     /// (`sharedSendRequested`) once it lands here.
     var sharedSend: SharedComposerDraft.Send?
@@ -292,6 +298,8 @@ struct SessionFeature {
     var familyReadAt: Date?
     /// The family read in flight, and whether another waits behind it.
     @ObservationStateIgnored var familyRead = CoalescedRead()
+    /// The visit's family, shell and job reads (`readBackgroundWorkOnOpen`).
+    @ObservationStateIgnored var openWorkRead = VisitRead()
     var familyRootID: String?
     var activeFamilySessionIDs: Set<String> = []
     /// Runs that started or ended since the latest family read began,
@@ -338,11 +346,13 @@ struct SessionFeature {
     @Shared(.xaiAPIKey) var xaiAPIKey: String?
     @Shared(.voiceEngine) var voiceEngine = .gptLive
     @Shared(.serverVoiceProvider) var serverVoiceProvider = .openAI
+    @Shared(.serverVoiceModelChoice) var serverVoiceModelChoice
     @Shared(.voiceServerChoice) var voiceServer
     @Shared(.serverVoiceSupportByServer) var serverVoiceSupportByServer: [String: ServerVoiceSupport]
     @Shared(.voiceModelsByServer) var voiceModelsByServer: [String: ServerVoiceModelsAnswer]
     @Shared(.uploadUnsupportedServerIDs) var uploadUnsupportedServerIDs: Set<String>
     @Shared(.returnKeySends) var returnKeySends = false
+    @Shared(.sendVoiceAsAudio) var sendVoiceAsAudio = false
 
     /// Plain optional, not `@Presents`: the Session sheet's state outlives the sheet
     /// (`activePicker == .session`) so the header's `…` menu (`sessionMenu`) can
@@ -428,6 +438,10 @@ struct SessionFeature {
     var jobChangesDuringRefresh: [String: OpenCodeJob?] = [:]
     /// Scripts (job IDs) and subagents (session IDs) whose Stop is on its way.
     var stoppingIDs: Set<String> = []
+    /// The selected session's goal, if its server follows one.
+    var goal: OpenCodeGoal?
+    /// A goal button's command is on its way.
+    var isSendingGoalCommand = false
     /// Each backgrounded script's first line, by job ID, from the
     /// `execute` call that moved it (`metadata.jobID`).
     var scriptLabels: [String: String] = [:]
@@ -511,6 +525,11 @@ struct SessionFeature {
       }
     }
 
+    /// This session's `/btw` questions, oldest first.
+    var sideQuestions: [SideQuestion] = []
+    /// The last send asked one, so it adds nothing to the session.
+    var sentSideQuestion = false
+
     /// The live output sheet for one shell.
     @Presents var shellOutput: ShellOutputFeature.State?
 
@@ -533,26 +552,17 @@ struct SessionFeature {
       return nil
     }
 
-    /// Whether the Working line offers Move to Background at all.
-    var offersManualMoveToBackground = MoveToBackground.showsManualAction
-    /// The foreground work that has blocked the run long enough to offer moving it.
-    var movableWorkKey: String?
-    /// Work already moved (or being moved) from here; never offered again.
+    /// Work already moved (or being moved) from here; never moved twice.
     var movedWorkKeys: Set<String> = []
     /// Work a steering send has claimed to move before it's posted, by the
     /// send's message ID. A claim the send never acts on (moved to the queue,
     /// deleted, stopped) is released, so the work can be moved again.
     var autoBackgroundClaims: [String: String] = [:]
 
-    /// A quiet line under a send waiting behind one that failed. A send
-    /// being tried again shows nothing: it reads as sent until it fails for
-    /// good (its retries are in the app log).
-    var deliveryNotes: [String: DeliveryNote] {
-      guard !failedSends.isEmpty else { return [:] }
-      var notes: [String: DeliveryNote] = [:]
-      for (id, prompt) in promptStates where prompt.admission == .sent { notes[id] = .waiting }
-      return notes
-    }
+    /// Delivery notes for pending sends. Failed sends no longer block later
+    /// sends in the lane, and a send being retried reads as sent until it
+    /// fails for good (its retries are in the app log).
+    var deliveryNotes: [String: DeliveryNote] { [:] }
 
     /// The newest finished compaction in this screen's session.
     var completedCompactionMark: VoiceFeature.State.CompactionMark? {
@@ -587,7 +597,8 @@ struct SessionFeature {
     case binding(BindingAction<State>)
     case task
     case firstContentFrameRendered
-    case previewStateReplaced(State)
+    /// Indirect so a preview-only full-state swap does not pad every `Action` to `MemoryLayout<State>.size`.
+    indirect case previewStateReplaced(State)
     /// The Working line drew a run's Starting Up or finale for as long as it lasts.
     case workingRunElapsed(Int)
     case visibilityChanged(Bool)
@@ -654,7 +665,7 @@ struct SessionFeature {
     /// waiting here opens nothing.
     case visibleScreenChanged
     /// A send asked for earlier, once its last words or uploads landed.
-    case deferredSendReady(OpenCodeDelivery)
+    case deferredSendReady(OpenCodeDelivery, voice: OpenCodeOutgoingAttachment? = nil)
     case interruptTapped
     /// The server took Stop: `interrupted` is false when nothing was running.
     case interruptAcknowledged(sessionID: String, generation: Int, interrupted: Bool)
@@ -744,11 +755,13 @@ struct SessionFeature {
     case stopSubagentTapped(String)
     /// A script's or subagent's Stop landed; `failure` says what couldn't stop.
     case stopFinished(id: String, failure: String?)
+    case goalChanged(sessionID: String, OpenCodeGoal?)
+    case goalCommandTapped(GoalCommand)
+    case goalCommandFinished(sessionID: String, failed: Bool)
     case shellOutputTapped(String)
     case shellOutput(PresentationAction<ShellOutputFeature.Action>)
-    case backgroundHintElapsed(String)
-    case moveToBackgroundTapped
-    case moveToBackgroundFinished(sessionID: String, key: String, OpenCodeClientError?, isAutomatic: Bool = false)
+    case sideQuestion(SideQuestionAction)
+    case moveToBackgroundFinished(sessionID: String, key: String, OpenCodeClientError?)
     /// A send's delivery ended: its claim, if it never moved the work, lapses.
     case autoBackgroundClaimLapsed(messageID: String, requestEpoch: Int)
     case composerAttachments(ComposerAttachmentsFeature.Action)
@@ -838,6 +851,9 @@ struct SessionFeature {
       /// A recording's words for another session's composer, unsent.
       case keepDraft(SharedDraftTarget, SharedComposerDraft)
       case reportProblem
+      /// Home owns the request, so it carries on when another session opens.
+      case answerSideQuestion(sessionID: String, id: UUID, OpenCodeGeneration)
+      case cancelSideQuestion(UUID)
       /// Send Feedback, from the header's menu: Home opens the form.
       case sendFeedback
     }
@@ -913,6 +929,10 @@ struct SessionFeature {
     static var locationRemoved: Self { .composerAttachments(.locationRemoved) }
     static var locationErrorDismissed: Self { .composerAttachments(.locationErrorDismissed) }
     static var locationSettingsTapped: Self { .composerAttachments(.locationSettingsTapped) }
+    static func quoteRemoved(_ id: String) -> Self { .composerAttachments(.quoteRemoved(id)) }
+    static func quoteCommented(id: String, comment: String) -> Self {
+      .composerAttachments(.quoteCommented(id: id, comment: comment))
+    }
     static var queuedUploadsStarted: Self { .composerAttachments(.queuedUploadsStarted) }
   }
 
@@ -960,14 +980,7 @@ struct SessionFeature {
 
   var body: some Reducer<State, Action> {
     Reduce { state, action in
-      if let reduce = bodyCache.reduce {
-        return reduce(&state, action)
-      }
-      let built = builtBody
-      let reduce: (inout State, Action) -> Effect<Action> = { state, action in
-        built._reduce(into: &state, action: action)
-      }
-      bodyCache.reduce = reduce
+      let reduce = bodyCache.reduce ?? bodyCache.install { builtBody }
       return reduce(&state, action)
     }
   }

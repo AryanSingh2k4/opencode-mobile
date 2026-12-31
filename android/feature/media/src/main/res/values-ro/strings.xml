@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">Arată previzualizarea</string>
     <string name="media_file_show_source_description">Arată sursa</string>
+    <string name="media_file_markdown_too_large">Se afișează sursa — acest fișier este prea mare sau complex pentru previzualizare</string>
     <string name="media_file_unwrap_lines_description">Nu împărți textul pe rânduri</string>
     <string name="media_file_wrap_lines_description">Împarte textul pe rânduri</string>
     <string name="media_file_start_pip_description">Pornește imagine în imagine</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">Se descarcă pentru distribuire</string>
     <string name="media_file_confirm_large_message">Acest fișier are %1$s. Îl descarci pentru a-l vedea pe acest dispozitiv?</string>
     <string name="media_file_download">Descarcă</string>
+    <string name="media_file_save_to_downloads">Salvează în Descărcări</string>
+    <string name="media_file_saved_to_downloads">Salvat în Descărcări</string>
+    <string name="media_file_save_failed">Nu s-a putut salva fișierul în Descărcări.</string>
     <string name="media_file_open_in_another_app">Deschide în altă aplicație</string>
     <string name="media_file_no_app_message">Nicio aplicație de pe acest dispozitiv nu poate deschide fișierul. Distribuie-l pentru a-l salva sau a-l trimite în altă parte.</string>
     <string name="media_file_pdf_page_description">Pagina %1$d din %2$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">Serverul a trimis un răspuns neașteptat.</string>
     <string name="media_file_error_over_limit">Fișierul depășește limita de mărime pentru descărcare.</string>
     <string name="media_file_error_size_unknown">Serverul nu a raportat mărimea atașamentului.</string>
+    <string name="media_file_error_cancelled">Descărcarea a fost anulată.</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">Descărcări</string>
     <string name="media_file_downloading">Se descarcă…</string>
     <string name="media_file_downloading_size">Se descarcă %1$s</string>
     <string name="media_file_downloading_progress">Se descarcă %1$s din %2$s</string>
@@ -104,6 +110,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">Deschide %1$s</string>
+    <string name="media_inline_audio_error">Nu s-a putut reda sunetul</string>
+    <string name="media_inline_audio_format">Audio</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">Înapoi la sesiune</string>

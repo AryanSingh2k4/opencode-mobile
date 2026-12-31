@@ -5,10 +5,7 @@ import XCTest
 @MainActor
 final class MathDiagramLabTests: SessionLabUITestCase {
   private func startLab(_ appearance: String) async throws {
-    try await start(
-      mode: "math-diagrams", expectsReview: false, sessionTitle: "Session rendering lab",
-      launchArguments: interfaceStyleArguments(appearance)
-    )
+    try await start(mode: "math-diagrams", launchArguments: interfaceStyleArguments(appearance))
   }
 
   private func diagram(_ type: String) -> XCUIElement {
@@ -100,10 +97,10 @@ final class MathDiagramLabTests: SessionLabUITestCase {
 
       // Holding it offers its source.
       try await bringOnScreen(flowchart)
-      flowchart.press(forDuration: 1.2)
+      holdForMenu(flowchart, duration: 1.2)
       let viewSource = app.buttons["View Source"]
       XCTAssertTrue(viewSource.waitForExistence(timeout: 5))
-      viewSource.tap()
+      try withoutSettling { viewSource.tap() }
       let source = app.descendants(matching: .any)["mermaid-source"]
       XCTAssertTrue(source.waitForExistence(timeout: 5), "View Source shows the Mermaid code")
       XCTAssertTrue(text(containing: "flowchart TD").waitForExistence(timeout: 3))

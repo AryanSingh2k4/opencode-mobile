@@ -272,7 +272,7 @@ struct HomeFeatureTests {
     let restoredItems = try #require(restored.validItems(serverID: server.persistenceID, sessions: [session])[session.id])
     #expect(restoredItems.map(\.id) == items.map(\.id))
     #expect(restoredItems.compactMap { item -> String? in
-      guard case let .userText(_, text, _) = item else { return nil }
+      guard case let .userText(_, text, _, _) = item else { return nil }
       return text
     } == ["hello"])
 
@@ -859,40 +859,34 @@ struct HomeFeatureTests {
         for await _ in gate.stream { break }
         return items
       }
-      $0.openCodeClient.familyPendingRequests = { _, _, _ in OpenCodePendingRequests(permissions: []) }
-      $0.openCodeClient.pendingInputs = { _, _ in [] }
+      $0.openCodeClient.holdBackgroundWorkReads()
       $0.openCodeClient.getSession = { _, _ in session }
-      $0.openCodeClient.sessionFamily = { _, root in .init(sessions: [root], activeSessionIDs: []) }
-      $0.openCodeClient.runningShells = { _, _ in [] }
       $0.openCodeClient.modelCatalog = { _, _ in .init(models: [], defaultModel: nil) }
       $0.openCodeClient.homeAttention = { _, _, _ in [] }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
-    await store.send(.sessionTapped("ses_1"))
-    await store.receive(.sessionNavigationReady("ses_1")) {
-      $0.sessionDetail = SessionFeature.State(
-        server: server,
-        session: session,
-        initialTranscriptRequestIsExternal: true,
-        navigationID: 2
-      )
+    await store.send(.sessionTapped("ses_1")) {
+      $0.sessionDetail = SessionFeature.State(server: server, session: session, initialTranscriptRequestIsExternal: true, navigationID: 2)
+      $0.sessionDetail?.awaitsInitialViewReceipt = true
       $0.detailGeneration = 2
     }
     await store.send(.sessionDetail(.presented(.task)))
     #expect(requests.value == 1)
     gate.continuation.yield()
     gate.continuation.finish()
-    await store.receive(.selectedTranscriptResponse(sessionID: "ses_1", .success(items))) {
-      $0.transcriptCache["ses_1"] = items
-    }
+    await store.receive(.selectedTranscriptResponse(sessionID: "ses_1", .success(items)))
     await store.receive(.sessionDetail(.presented(.transcriptResponse(sessionID: "ses_1", .success(items))))) {
       $0.sessionDetail?.initialTranscriptRequestIsExternal = false
       $0.sessionDetail?.initialTranscriptIsFresh = true
       $0.sessionDetail?.isLoading = false
       $0.sessionDetail?.items = items
     }
+    await store.receive(.sessionDetail(.presented(.acceptedTranscriptUpdated(sessionID: "ses_1", items: items)))) {
+      $0.transcriptCache["ses_1"] = items
+    }
     #expect(requests.value == 1, "Session task must join the tap-time load instead of issuing a duplicate")
+    await store.skipInFlightEffects()
   }
 
   @Test
@@ -948,7 +942,7 @@ struct HomeFeatureTests {
       $0.openCodeClient.sendPrompt = { _, sessionID, text, _, _, _, _ in
         sent.withValue { $0.append(Sent(sessionID: sessionID, text: text)) }
       }
-      $0.openCodeClient.waitForIdle = { _, _ in }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.idleNow
       $0.openCodeClient.getSession = { _, id in id == first.id ? first : second }
       $0.openCodeClient.sessionFamily = { _, root in .init(sessions: [root], activeSessionIDs: []) }
       $0.openCodeClient.runningShells = { _, _ in [] }

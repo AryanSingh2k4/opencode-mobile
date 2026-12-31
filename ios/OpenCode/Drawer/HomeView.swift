@@ -12,14 +12,23 @@ struct HomeView: View {
   @Environment(\.scenePhase) var scenePhase
   @Environment(\.accessibilityReduceMotion) var reducedMotion
   @Environment(\.isTuningPlayground) private var isTuningPlayground
+#if !APP_STORE
   @Environment(\.composerPlaygroundBridge) private var composerPlaygroundBridge
+#endif
   @Dependency(\.haptics) var haptics
   @Dependency(\.sessionNotifications) private var sessionNotifications
   @State var isSessionDrawerPresented: Bool
+  /// True when an app-level sheet, alert, or onboarding covers Home in this window.
+  let isBlockedByAppOverlay: Bool
 
-  init(store: StoreOf<HomeFeature>, initiallyOpenDrawer: Bool = false) {
+  init(
+    store: StoreOf<HomeFeature>,
+    initiallyOpenDrawer: Bool = false,
+    isBlockedByAppOverlay: Bool = false
+  ) {
     self.store = store
     _isSessionDrawerPresented = State(initialValue: initiallyOpenDrawer)
+    self.isBlockedByAppOverlay = isBlockedByAppOverlay
   }
   /// The session last chosen in the drawer, until it's the one shown.
   @State var chosenSessionID: String?
@@ -49,9 +58,12 @@ struct HomeView: View {
   /// Counts the times leaving Catch Up hands VoiceOver back to its row.
   @State var catchUpFocusRequests = 0
   @State private var catchUpPreviews = CatchUpPreviewStores()
-  @Shared(.savedServers) private var savedServers
-  /// Inbox Sidebar (experimental): the drawer lists sessions as an inbox.
-  @Shared(.experimental(.inboxSidebar)) var inboxSidebarSwitch
+  @Shared(.savedServers) var savedServers
+  /// Quick Session Opening (experimental): a tapped session's header and
+  /// drawer answer before the session is built (`SessionOpening`).
+  @Shared(.experimental(.quickSessionOpening)) private var quickSessionOpeningSwitch
+  var opensSessionsQuickly: Bool { ExperimentalFeature.quickSessionOpening.isActive(quickSessionOpeningSwitch) }
+  @State var opening = SessionOpening()
   @State var serverSwap = ServerSwapMotion()
   /// The header shows the search field in place of the title.
   @State var search = DrawerSearchState()
@@ -78,6 +90,7 @@ struct HomeView: View {
       // a sidebar.
       let drawerWidth = usesSidebar ? SidebarMetrics.width : min(geometry.size.width * 0.75, 400)
       if let sessionStore = store.scope(\.sessionDetail, action: \.sessionDetail.presented) {
+        let listContext = openSessionContext
         SessionDrawerContainer(
           isPresented: usesSidebar ? .constant(false) : $isSessionDrawerPresented,
           width: drawerWidth,
@@ -100,10 +113,18 @@ struct HomeView: View {
               store.send(.inAppNoticeTapped)
             },
             onCatchUpOpen: store.catchUp == nil ? nil : { store.send(.catchUpOpenTapped) },
-            listContext: openSessionContext,
+            listContext: listContext,
             onConnectionAction: serverConnectionAction,
-            sidebarShown: usesSidebar ? isSidebarShown : nil
+            sidebarShown: usesSidebar ? isSidebarShown : nil,
+            opening: opensSessionsQuickly ? opening : nil
           ),
+          contentInputs: opensSessionsQuickly ? SessionContentInputs(
+            store: ObjectIdentifier(sessionStore),
+            listContext: listContext,
+            usesSidebar: usesSidebar,
+            isSidebarShown: isSidebarShown,
+            isCatchingUp: store.catchUp != nil
+          ) : nil,
           drawer: DeferredDrawerContent {
             sessionDrawer(width: drawerWidth, insets: drawerInsets(geometry.safeAreaInsets))
               // The sidebar's edge against the session.
@@ -123,12 +144,11 @@ struct HomeView: View {
           catchUpProxy: catchUpProxy,
           catchUpTuning: store.catchUp != nil ? CatchUpTunables.layoutSnapshot() : CatchUpLayoutTuning(),
           onArrived: {
-            if !$0 { pinDrag.cancelDrag() }
+            if !$0 { pinDrag.cancelDrag(immediate: true) }
             // The Archived page belongs to one visit too: once the drawer is
-            // shut, it opens on the inbox again.
+            // shut, it opens on the list again.
             if !$0, store.inboxSidebarStatus.archived.isShown { store.send(.inboxSidebar(.archived(.pageShown(false)))) }
-            // So does a selection.
-            if !$0, store.inboxSidebarStatus.selection != nil { store.send(.inboxSidebar(.selection(.ended))) }
+            if $0, search.isSearching, !search.isFocused { search.requestFocus() }
             store.send(.sessionDrawerArrived(isOpen: $0))
           },
           onCommitted: { [haptics] in haptics.play(.snap) },
@@ -159,7 +179,8 @@ struct HomeView: View {
             case let .web(owner): owner.send(.browser(.closeTapped))
             case let .subagent(index): store.send(.subagentsPopped(toDepth: index))
             }
-          }
+          },
+          opening: opensSessionsQuickly ? opening : nil
         )
         // The hosted drawer and card own the full screen; their own views
         // already account for the safe area with the insets passed above.
@@ -226,30 +247,46 @@ struct HomeView: View {
     // Search belongs to one visit to the drawer on one server.
     .onChange(of: isSessionDrawerPresented) { _, open in
       if !open {
-        pinDrag.cancelDrag()
+        pinDrag.cancelDrag(immediate: true)
         endSearch()
       }
       // A new visit to the drawer starts from the session on screen.
       if open { chosenSessionID = nil }
     }
     .onChange(of: isDrawerVisible) { _, visible in
-      if !visible { shortcutMotion.drawerDidHide() }
+      if !visible {
+        pinDrag.cancelDrag(immediate: true)
+        shortcutMotion.drawerDidHide()
+      }
+    }
+    .onChange(of: store.isSidebarShown) { _, shown in
+      if !shown {
+        endSearch()
+      }
     }
     .onChange(of: selectedSessionID) { _, shown in
       if shown == chosenSessionID { chosenSessionID = nil }
+      cancelOpening()
+    }
+    .onChange(of: store.sessionDetail?.id) {
+      cancelOpening()
     }
     .onChange(of: store.server.persistenceID) {
-      pinDrag.cancelDrag()
+      cancelOpening()
+      pinDrag.cancelDrag(immediate: true)
       endSearch()
     }
     .onChange(of: store.isSettingsShown) { _, shown in
+      if shown { pinDrag.cancelDrag(immediate: true) }
       if !shown { settingsFocusesServers = false }
     }
     .onChange(of: store.drawerCloseRequests) { closeSessionDrawer() }
+#if !APP_STORE
     .onChange(of: composerPlaygroundBridge?.drawerRequestGeneration) { _, _ in
       guard let open = composerPlaygroundBridge?.requestedDrawerOpen else { return }
       setSessionDrawerPresented(open)
     }
+#endif
     // The tuning panel lists what's on screen.
     .tuningContext(tuningContext)
     .task(id: "\(store.server.persistenceID)|\(isVoiceAvailable)") {
@@ -259,6 +296,20 @@ struct HomeView: View {
     .traceUploads(store.scope(\.traces, action: \.traces))
 #endif
     .feedbackForm(store.scope(\.feedback, action: \.feedback))
+    .modifier(SessionKeyboardShortcutsModifier(
+      store: store,
+      search: search,
+      isBlockedByAppOverlay: isBlockedByAppOverlay,
+      onSelectSession: { selectSessionFromShortcut($0) },
+      onFocusSearch: { focusDrawerSearchFromShortcut() },
+      onStartNewSession: { startNewSessionFromDrawer() }
+    ))
+    .modifier(DictationShortcutMonitorModifier(
+      isActive: !store.isSettingsShown && !isBlockedByAppOverlay,
+      onStart: { startDictationFromShortcut(in: $0) },
+      onFinish: { finishDictationFromShortcut(recording: $0) },
+      onCancel: { cancelDictationFromShortcut(recording: $0) }
+    ))
   }
 
   var body: some View {
@@ -279,13 +330,52 @@ struct HomeView: View {
     } message: {
       Text("This removes the session from the server for all clients.")
     }
+    .renameSessionAlert(
+      store.pendingRename,
+      onCancel: { store.send(.renameSessionCancelled) },
+      onRename: { store.send(.renameSessionSubmitted(sessionID: $0, title: $1)) }
+    )
+    .sidebarSectionPrompt(
+      store.sidebarUI.sectionPrompt,
+      onCancel: { store.send(.sidebar(.dismissSectionPrompt)) },
+      onSubmit: { kind, name in store.send(.sidebar(.submitSectionPrompt(kind: kind, name: name))) }
+    )
+    .sheet(
+      isPresented: Binding(
+        get: { store.sidebarUI.isListOptionsShown },
+        set: { store.send(.sidebar(.listOptionsShown($0))) }
+      )
+    ) {
+      SidebarListOptionsSheet(store: store, serverCount: max(savedServers.count, 1))
+    }
+    .sheet(
+      isPresented: Binding(
+        get: { store.sidebarUI.hidePromptSessionID != nil },
+        set: { if !$0 { store.send(.sidebar(.hidePromptShown(sessionID: nil))) } }
+      )
+    ) {
+      if let id = store.sidebarUI.hidePromptSessionID {
+        let title = store.sessions.first(where: { $0.id == id })?.title ?? "Session"
+        SidebarHideSheet(
+          sessionTitle: title,
+          onPick: { store.send(.sidebar(.hideSession(sessionID: id, choice: $0))) },
+          onCancel: { store.send(.sidebar(.hidePromptShown(sessionID: nil))) }
+        )
+      }
+    }
     .onChange(of: scenePhase) { oldPhase, phase in
       DiagnosticsRecorder.shared.recordMark("app_\(String(describing: phase))", sessionID: nil)
       if phase == .active {
-        store.send(.sceneBecameActive)
+        var still = Transaction(animation: nil)
+        still.disablesAnimations = true
+        withTransaction(still) {
+          store.send(.sceneBecameActive)
+        }
         store.send(.notificationSettingsRequested)
       } else {
-        pinDrag.cancelDrag()
+        pinDrag.cancelDrag(immediate: true)
+        // No frame may come for it anymore.
+        opening.finish()
         if oldPhase == .background, phase == .inactive {
           // Coming back: iOS shows the app's last snapshot until its next
           // frame, so what the 30-minute rule chooses is on that frame,
@@ -352,7 +442,10 @@ struct HomeView: View {
           view: AnyView(
             SessionView(
               store: child,
-              listContext: SessionListContext(project: SessionListContext.project(for: session, in: store.projects)),
+              listContext: SessionListContext(
+                project: SessionListContext.project(for: session, in: store.projects),
+                defaultDirectory: store.defaultDirectory
+              ),
               sidebarShown: sidebarShown,
               onBack: { store.send(.subagentsPopped(toDepth: index)) },
               hostedCall: call
@@ -380,12 +473,13 @@ struct HomeView: View {
       isOpenAtLaunch: listed.map { store.state.isOpenAtLaunch($0.id) } ?? false,
       elsewhere: isCatchUp ? nil : store.state.drawerBadge(excluding: session?.id),
       notice: isCatchUp ? nil : store.inAppNotice,
-      connection: isCatchUp ? nil : serverConnectionNotice
+      connection: isCatchUp ? nil : serverConnectionNotice,
+      defaultDirectory: store.defaultDirectory
     )
   }
 
   /// Server Flow: what the session's pill says while the server is away.
-  private var serverConnectionNotice: ServerConnectionNotice? {
+  var serverConnectionNotice: ServerConnectionNotice? {
     ServerConnectionNotice(
       status: store.connection.displayedStatus,
       credentialsRejected: store.credentialsRejected,
@@ -471,24 +565,12 @@ struct HomeView: View {
   /// and the search button, whose glass
   /// stretches over the title into the search field (`DrawerSearchPill`).
   var drawerHeader: some View {
-    let inbox = ExperimentalFeature.inboxSidebar.isActive(inboxSidebarSwitch)
-    return ZStack(alignment: .trailing) {
-      Group {
-        if inbox {
-          // Inbox Sidebar: Select stands beside search and fades with the title.
-          HStack(spacing: DrawerTunables.searchGap.value) {
-            drawerTitle
-              .frame(maxWidth: .infinity, alignment: .leading)
-            InboxSelectButton(store: store, willSelect: endSearch)
-          }
-        } else {
-          drawerTitle
-        }
-      }
-      .padding(.leading, DrawerMetrics.textInset)
-      .padding(.trailing, DrawerSearchPill.size + DrawerTunables.searchGap.value)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .modifier(DrawerSearchTitleFade(state: search))
+    ZStack(alignment: .trailing) {
+      drawerTitle
+        .padding(.leading, DrawerMetrics.textInset)
+        .padding(.trailing, DrawerSearchPill.size + DrawerTunables.searchGap.value)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(DrawerSearchTitleFade(state: search))
       DrawerSearchPill(
         state: search,
         store: store,
@@ -496,7 +578,6 @@ struct HomeView: View {
         onEnd: endSearch
       )
     }
-    .modifier(InboxSelectionSwap(store: store, isOn: inbox) { InboxSelectionHeader(store: store) })
     .windowControlsClearance()
   }
 

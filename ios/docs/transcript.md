@@ -85,9 +85,11 @@ change must keep, and the tests that pin them.
 
 - Code blocks, tables, and `---` dividers are full-width bands, not cards: a faint
   fill between hairlines, content starting at the prose edge, scrolling to the screen
-  edges with `horizontalOverflowFade`. `SyntaxHighlighter` renders lines over 1,000
-  UTF-8 bytes (`maxHighlightedLineUTF8Bytes`) plain and caps each highlight pass at
-  128 KB (`maxHighlightedUTF8Bytes`), shared with `AgentFileViewer`.
+  edges with `horizontalOverflowFade`. `SyntaxHighlighter` skips coloring for
+  unlabelled fences and plain-text/prose tags (`SyntaxHighlighter.plainTextLanguages`,
+  matching OpenCode desktop), renders lines over 1,000 UTF-8 bytes
+  (`maxHighlightedLineUTF8Bytes`) plain, and caps each highlight pass at 128 KB
+  (`maxHighlightedUTF8Bytes`), shared with `AgentFileViewer`.
 - `HairlineRule` snaps to one device pixel; an unsnapped hairline doubles or vanishes.
 - Table columns size to content up to 220 pt; header and row rules span the band and
   stay put while columns scroll.
@@ -129,6 +131,8 @@ change must keep, and the tests that pin them.
   patchmark's `heal.ts` / remend): unclosed `**`, `` ` ``, `~~` and `_` close, an
   unfinished `[label](url` shows its label, and a dangling marker hides. Completed
   blocks parse as written.
+- Only `~~text~~` strikes through (`MarkdownStrikethrough`), as on desktop: single
+  tildes such as `~5` or `3~5` stay literal and are never healed.
 - `EventBatcher` accumulates each part's text and, for sessions on screen
   (`EventStreamFocusClient`), projects every flushed text off the main thread before
   yielding the batch; the reducer's `upsertLiveText` asks `markdownStream` for the same
@@ -150,7 +154,8 @@ change must keep, and the tests that pin them.
 - Inline `$…$`, `$$…$$`, `\(…\)`; display `$$…$$` / `\[…\]` on their own lines.
 - Never math inside code, after an escape (`\$`), or currency: an opening `$` is
   followed by a non-space; a closing `$` follows a non-space and isn't followed by a
-  digit.
+  digit, ASCII letter or `_`, so `$HOME/$USER` stays text. Table rows split cells
+  checking only for a digit.
 - Inline math is lifted out before Markdown parses, kept as a code run marked
   `x-math-…`, so it survives the cache and reads as code where nothing typesets it.
 - SwiftMath images take the text colour, sit on the baseline, follow Dynamic Type;
@@ -162,9 +167,14 @@ change must keep, and the tests that pin them.
   selection's text, `MathRenderer.typesets`) is read from that render, never a
   second one (`aFormulaIsTypesetOnce`).
 
-### Mermaid (`MermaidRenderer`)
+### Mermaid (`MermaidRenderer` & experimental `NativeMermaidCard`)
 
-- Only a closed ```` ```mermaid ```` fence is a diagram; an open one streams as code.
+- Default (Pele + `WKWebView`): only a closed ```` ```mermaid ```` fence is a diagram; an open one streams as code.
+- **Native Mermaid** (experimental, `ExperimentalFeature.nativeMermaid`, Settings › Experimental › Transcript, off by default and compiled off in `APP_STORE`):
+  - Renders diagrams directly with `RuneMermaidKit` (`RuneMermaidEngine`) + CoreGraphics / SwiftUI `Canvas` (`NativeMermaidDrawing`, `NativeMermaidCache`, `NativeMermaidCard`) with zero `JavaScriptCore` or `WKWebView`.
+  - Streams open ```` ```mermaid ```` fences live (`.streamingMermaid`) once a complete line produces at least one drawable piece, slicing off any trailing incomplete line (`OpenCodeMarkdownBlock.completeMermaidPrefix`), keeping one stable block ID and `NativeMermaidCard` identity across the open→closed fence transition.
+  - `NativeMermaidAnimator` drives semantic piece transitions (existing pieces glide over 0.26 s, new nodes fade + scale `0.95 → 1.0`, new edges trim/draw on with delayed label fade, new frames fade in) via `TimelineView(.animation(paused: ...))` gated by `transcriptTimelineGate` and paused at 0% idle CPU once settled, snapping under Reduce Motion.
+  - OKLab-adapted dark-mode colors render against `scene.surface`; tapping opens the existing zoomable `TranscriptImageViewer` backed by a crisp `UIGraphicsPDFRenderer` vector PDF; closed diagrams unsupported by `RuneMermaidEngine` fall back cleanly to `MermaidDiagramCard`.
 - Sizes and generates SVG with the bundled `Vendor/Mermaid/pele.global.js` in
   `JavaScriptCore` on one serial background queue (`MermaidLayout`), never on the main
   actor or in a view body. The Markdown parse (`OpenCodeMarkdownBlock.blocks(from:)`,
@@ -180,7 +190,13 @@ change must keep, and the tests that pin them.
   placeholder jump. A parse that ran on the main thread only queues the layout; that card
   holds the 180 pt placeholder until its diagram renders (a revised row, below). Tap opens
   the media viewer; hold offers View Source.
-- Cache only Pele's own syntax rejection (shows the code). Never cache an
+- Always try the unmodified diagram source first so valid Mermaid is never altered. When
+  Pele rejects the source (`invalidDiagram`), `MermaidRepair` runs one deterministic
+  fallback pass (reserved-keyword `sequenceDiagram` participant IDs and message
+  semicolons, `flowchart` lowercase `end` node IDs and unquoted label/subgraph delimiters,
+  accidental outer fences, BOM/zero-width spaces, curly quotes) and retries Pele once,
+  caching the outcome under the original source so View Source stays verbatim.
+- Cache only Pele's syntax rejection after that fallback (shows the code). Never cache an
   interrupted render (process exit, 15 s timeout, page load failure): retry once,
   then show code until it renders or is tapped. Async transitions between the diagram
   card and fallback code (or from an uncached placeholder) mark the row revised first
@@ -359,10 +375,15 @@ change must keep, and the tests that pin them.
     - **Copy** plays `.tap` and copies the text as read: blocks a blank line apart, list
       items one line each with their Markdown prefix when the selection spans blocks,
       table cells by tab and row, code bare, inline math as `$…$`, chips as their
-      titles. **Quote** plays `.tap`, lets the selection go, and appends it to
-      `SessionFeature.State.draft` as a Markdown blockquote (`MarkdownQuote`, code in its
-      fence inside the quote) followed by a blank line, focusing the composer with the
-      caret at the end. VoiceOver keeps a Quote action on each quotable block
+      titles. **Quote** plays `.tap`, lets the selection go, and stages a `ComposerQuote`
+      card (code in its fence) in the composer, immediately replacing the composer's
+      contents with an inline comment box (`QuoteCommentComposer`, `Add an optional comment…`,
+      `×` to cancel and keep the card, `✓` to save; quoting again while editing saves any
+      changed comment and switches to the new quote). While answering a pending request,
+      **Quote** still appends a Markdown blockquote (`MarkdownQuote`) to the answer bar and
+      focuses it. Sent quotes travel in `metadata.comments` (`{"type": "quote"}`) beside
+      `metadata.displayText` and render as `TranscriptQuoteCards` above the user bubble
+      (tapping opens the full quote in a sheet). VoiceOver keeps a Quote action on each quotable block
       (`quoteSelectionSource`).
     - **Edge autoscroll** (`TranscriptSelectionAutoscroller`): while a handle or a sweep
       is dragged within 56 pt of the visible list's top (below the header) or bottom
@@ -376,23 +397,64 @@ change must keep, and the tests that pin them.
     `SessionLabTests/testQuotingAssistantReplyInsertsBlockquoteIntoComposer`.
 - **Tool images**: V2 `state.content` file blocks with `data:image/*;base64` URIs are
   projected into stable attachments outside the reducer and shown whole beneath the
-  collapsed Used N row in `JustifiedImageRows` (shared row height, nothing cropped or
-  hidden behind “+N”; a lone image fills the width up to 520 pt). They open as an
-  ordered gallery. The “Image read successfully” text is not the image. The server
-  sends no dimensions for a tool's `media:` image, so its tile lays out square until it
-  loads, then the mosaic takes its shape once, without a SwiftUI animation: it marks the
-  row revised first (`imageContentRevised`), so the row eases on `RowGrowth`, or lands
-  with the offset compensated above the reader. The mosaic keeps each shape it has
-  shown, and a tile whose image a memory warning purged loads it again on its next
-  repaint. Standalone `MarkdownImage` blocks read cached images synchronously on first
-  layout and mark `imageContentRevised` before async load, failure, or retry height changes.
+  collapsed Used N row in `JustifiedImageRows` (shared row height, nothing cropped; a
+  lone image fills the width up to 520 pt). Up to 12 tiles
+  (`ToolImageMosaic.maxVisibleTiles`) render inline; larger sets show a high-contrast
+  `+N` pill over a subtle scrim on the final visible tile (“Show N more images”), which
+  stands in for the hidden IDs in zoom-dismiss flights and opens the full ordered
+  gallery containing every image starting at that tile. `ToolImageMosaic` and
+  `ToolImageMosaicTile` never decompress images synchronously in `View.body`: they use
+  cache-only lookups (`MediaReferenceResolver.cachedThumbnail`), read display aspect
+  ratios from image headers (`MediaReferenceResolver.headerPixelSize` /
+  `ImageDownsampling.displayPixelSize`, cached in `DecodedImageCache` without retaining
+  pixels) when bytes are already in memory, and decode tiles off the main actor under
+  `ThumbnailDecodeLimiter` (at most 4 concurrent decodes, cancelling queued work when a
+  tile leaves screen and clearing tile `@State` bitmaps on disappear). Multi-image
+  mosaics decode at `ImageDownsampling.mosaicThumbnailLongEdge` (640 px long edge,
+  `thumb-tile:` cache key) while a lone image keeps 1,600 px (`thumb:`); tapping any
+  tile still opens full resolution in `FullscreenViewer`. The “Image read successfully”
+  text is not the image. The server sends no dimensions for a tool's `media:` image, so
+  a never-seen tile lays out square until it loads, then the mosaic takes its shape once, without
+  a SwiftUI animation: it marks the row revised first (`imageContentRevised`), so the
+  row eases on `RowGrowth`, or lands with the offset compensated above the reader.
+  `MediaReferenceLoader` persists decoded EXIF-oriented dimensions across memory eviction
+  and relaunch (`MediaReferenceClient.cachedSize`, O(1) memory-only in `View.body`), so
+  revisited mosaics lay out at exact aspect ratios on frame 1. `JustifiedImagesLayout` (and
+  `AgentImageBentoLayout`) explicitly place every unplaced/zero-width subview at `.zero`,
+  clamp tiny widths against negative gaps, and clip overflow in `ToolImageMosaic`. Non-animated
+  snapshot applies and initial bottom landings run inside `UIView.performWithoutAnimation` so
+  an outer UIKit/SwiftUI animation (such as dismissing drawer search) never animates incoming
+  session cells, and `sendGeneration` changes are ignored when `sessionChanged` is true.
+  `View.transcriptDragSource` keeps a single modifier structure across `nil ↔ payload` so
+  late-loading drag bytes never rebuild hosted image views. The
+  mosaic keeps each shape it has shown, and a tile whose image a memory warning purged
+  loads it again on its next repaint. Standalone `MarkdownImage` blocks read cached
+  images synchronously on first layout and mark `imageContentRevised` before async load,
+  failure, or retry height changes.
 - **Tool groups** (`InlineToolGroupHeader`, `InlineToolRow`): “Used 12 tools”, a red
   “· 1 failed” when a call failed, flush with the prose edge, no caret. Opened, rows
   sit on the code band (`TranscriptBand`, 28 pt pitch): regular names, muted details,
   mono only for commands, failed rows red, running names pulse calmly, Denied in
-  secondary. Settled reads merge; Execute names the tools it called; Skill its skill.
+  secondary. Settled reads merge; Skill names its skill.
   Tool rows never show raw JSON: a display name, the command or file as detail, and
-  an expanded console block with readable arguments over wrapped output.
+  an expanded console block with readable arguments over wrapped output. A group's
+  images (`ToolImageMosaic`) and movie cards (`AgentFileCards`) live in a
+  sibling `TranscriptEntry.toolGroupMedia` row right after `.toolGroup`, keeping
+  the band last in the group's cell so tapping the header opens the tool rows
+  directly beneath it and the list slides the media below them.
+- **Code Mode scripts** (`OpenCodeScriptCalls`, `InlineScriptLine`): an `execute` call
+  that reports its calls (`metadata.toolCalls`) opens into them, as the desktop app
+  does: “Shell cargo test”, “Read main.swift”, “Loaded browse tools”, “Subagent Review
+  the diff”, “Model classify”, “Browse click e12”, never “Execute shell”. Back-to-back
+  repeats share a row with a tertiary “×3”, across scripts too, and a script's reads
+  join (“Read a.md, b.md”). More than ten distinct calls are one Script row with a
+  tally (“Script 24 calls · Shell ×18, Read ×6”). A failed call's row is red, a script
+  that threw adds a red Script row after its calls, and either counts in the header's
+  “· 1 failed”. Any of a script's rows opens the script: its code and output.
+  `OpenCodeToolBounds.metadata` keeps the calls as one short line each, so a script's
+  inputs never reach the transcript. An `execute` that reports no calls (an older
+  server, or plain JavaScript) stays an Execute row naming the tools its code
+  mentions, and identical neighbours share a row (“Execute shell ×25”).
 - The band grows with the row's edge on the same spring (`BandClock`, `BandMotion`),
   and a closing band is drawn outside the layout while the edge closes over it.
   `testBandGrowsAndShrinksWithItsRow`; `inline-rows*` checkpoints, `InlineRowsLabTests`.
@@ -407,7 +469,13 @@ change must keep, and the tests that pin them.
   notice, counts one kind (“2 subagents finished”), else says Updates
   (`toolGroupLabel`, `TranscriptNoticeKind`). A failed background shell or subagent
   adds a grey cue (“· Shell failed”). Inbox `synthetic.payload.text` is model-facing:
-  render a human notice from its description, never the payload. Foreground resume (once)
+  render a human notice from its description, never the payload. Opening a session reads
+  its subagent family, running shells and running jobs with the visit (`task`,
+  `readBackgroundWorkOnOpen`), in step with the transcript's read and never waiting on
+  `firstContentFrameRendered`, so the background work capsule shows while an uncached
+  transcript is still on its way or the list reports its first frame late; that frame
+  starts none of them over (a draft that became its session reads there for the first
+  time), and leaving before it cancels them for the return to start again. Foreground resume (once)
   and visible watchdog reconciliation when active or background work is present re-read
   the open session's subagent family (`refreshFamily`) and running shells (`refreshShells`)
   alongside the transcript so external active runs, subagents, or shells that finished
@@ -444,13 +512,15 @@ change must keep, and the tests that pin them.
   joining a message already on screen settles in like a model switch.
   `days*` checkpoints, `DayStampsLabTests`.
 - **Run errors** (`RunErrorRow`, D-41): one quiet line in the Working line's place,
-  the orb settled on Failed and plain words by type (`OpenCodeRunError.line`), never
-  the raw type; a stop reads “Interrupted” with a small `hand.raised.fill` (D-112, also `ShellOutputView`) in place of the orb. One line per turn. The
-  newest turn's line, while idle, trails one action (`actionableRunErrorID`): Edit
-  for a refused prompt (V2 `POST …/revert/stage`, words back to the composer, a
-  “Reverted from here · Undo” line; only a text-only message of yours), Compact for
-  overflow, Switch Model for key/quota/missing model, else Try Again (sends
-  “Continue”). Hold shows the raw error (Copy Error) and every action. Prompting again
+  the orb settled on Failed and a cleaned summary of the server's `message`
+  (`OpenCodeRunError.line`, or plain words by type when it has none and for free, Go
+  and budget limits, plus remaining reset time when `retryAfterMs` is active), never the raw type; a stop reads “Interrupted”
+  with a small `hand.raised.fill` (D-112, also `ShellOutputView`) in place of the orb.
+  One line per turn. The newest turn's line, while idle, trails one action
+  (`actionableRunErrorID`): Edit for a refused prompt (V2 `POST …/revert/stage`, words
+  back to the composer, a “Reverted from here · Undo” line; only a text-only message of
+  yours), Compact for overflow, Switch Model for key/quota/free/Go/budget/ChatGPT-limit/missing
+  model, else Try Again (sends “Continue”). Hold shows the raw error (Copy Error) and every action. Prompting again
   commits a staged undo. A step the server will retry counts down on the Working line
   (“Rate limit reached · retrying in 4 s”). While Working plays Failed, the error line
   waits and arrives as Working fades (no handoff to Copy).
@@ -608,10 +678,17 @@ change must keep, and the tests that pin them.
 - A growth's frames change only the height a row is given, never its content, so
   they never measure SwiftUI again or give a row a new content configuration: every
   row on screen answers from its last measurement (`TranscriptHostingCell.reusesMeasurement`)
-  while the frame's batch update re-sizes the growing rows. The list configuring a
+  while the frame's batch update re-sizes the growing rows. Non-animated incremental
+  snapshot applies (`apply`) do the same for untouched visible `.message` rows (excluding
+  reconfigured, reloaded, run-resized, freshly revised within `revisionWindow`, and
+  removed-neighbour rows, plus non-message rows like `.working` and `.empty`). The list configuring a
   row, reuse, a new width, a text-size change, or content changing size by itself
-  (`imageContentRevised`) measures again, and so does a growth's last frame, so the
-  row lands on its real height. The frames between two flushes measure none
+  (`imageContentRevised`, bumping `TranscriptHostingCell.contentRevision`, plus
+  `reportsRowHeight()` mismatch detection and overflow-only `clipsToBounds`) measures
+  again; `stepGrowths` also excludes `revisedRows` so a mid-growth image arrival never
+  locks in a stale height, and sub-row `aboveReadingDeltas` shift the offset when media
+  changes height above the reading line inside a tall row. So does a growth's last frame,
+  so the row lands on its real height. The frames between two flushes measure none
   (`TranscriptRenderWorkTests`). Sizing only the growing rows (a layout invalidation
   without the batch update) doesn't re-ask the cells their height: the rows stall.
 - Growth also runs while a spring carries the follower (a viewport move, the keyboard,
@@ -683,10 +760,14 @@ change must keep, and the tests that pin them.
 
 - Every open/close (Used N, a tool, compaction, Show All, Show More) goes through
   `TranscriptDisclosureState.toggle` and runs as one motion (`toggleDisclosure`): the
-  tapped row never moves; its edge grows on `Motion.layout` or shrinks on
-  `Motion.collapse` (`DisclosureMotion`); rows below travel with it; added content only
-  fades, on `Motion.swap` (`.disclosedTransition()`). Reduce Motion lands the height and
-  cross-fades on `Motion.reduced`. `-lab-scroll-trace` reports anchor drift and overshoot.
+  tapped row never moves; its edge grows on `TranscriptTunables.disclosureOpen` (0.26 s,
+  bounce 0) or shrinks on `TranscriptTunables.disclosureClose` (0.20 s, bounce 0) via
+  `DisclosureMotion`, tunable independently of `Motion.layout` / `Motion.collapse`; rows
+  below and `BandMotion` travel on that same curve; added content only fades, on
+  `Motion.swap` (`.disclosedTransition()`). Opening plays a light `.selection` haptic on
+  press; closing and programmatic playground toggles (`playHaptic: false`) stay quiet.
+  Reduce Motion lands the height and cross-fades on `Motion.reduced`. `-lab-scroll-trace`
+  reports anchor drift and overshoot.
 - SwiftUI lays out the new height at once, top-pinned. Never let self-sizing and a
   SwiftUI height animation both move a row.
 - A disclosure is the reader's change: the follower never chases it, and a reader
@@ -769,7 +850,12 @@ change must keep, and the tests that pin them.
   unread `newMessages` divider is still up keeps only items before `newMessages.itemID`
   as seen. Reading on another client
   (`session.viewed`, including on the open session), in Catch Up, or with Mark as Read /
-  Mark All as Read clears the unseen baseline (`clearUnseenBaseline`). The event stream
+  Mark All as Read clears the unseen baseline (`clearUnseenBaseline`). Opening an uncached
+  session defers `markReadLocally`, `syncSeenWatermark`, and its `POST /view` receipt
+  (`awaitsInitialViewReceipt`, settled by `acknowledgeInitialViewIfReady` on whichever of
+  `firstContentFrameRendered` or `acceptedTranscriptUpdated` completes `hasRenderedFirstContentFrame && initialTranscriptIsFresh && loadError == nil`),
+  so a failed or abandoned load leaves phone and server unread while a later successful
+  retry or foreground refresh settles both together. The event stream
   drops only this phone's own `POST /view` echo (`SelfViewReceipts`, a `@Dependency`):
   the echo carries just session and idle, so a receipt that can't echo any more (its
   POST failed, or it was answered before the stream reconnected) goes at once and never
@@ -825,20 +911,25 @@ change must keep, and the tests that pin them.
   viewed, Mark as Read, Catch Up, earlier history, reconnect, setting off), with lab hooks
   `/lab/viewed`, `/lab/reconnect` and the `deep` catch-up shape in `scripts/session-lab.py`.
 - In both modes, read early: likely sessions as the drawer arrives
-  (`sessionDrawerArrived`), a pressed row on touch-down (`drawerRowPressed`), a cached
-  session 2 s after live events, and keep the stream 30 s in the background
-  (`BackgroundTimeClient`). A read wanted now joins one already on the wire for the
-  same session instead of restarting it (`fetchingTranscripts`), so opening the drawer
-  then pressing a row reads it once; a delayed read (live events, a dirty drain) still
-  replaces one in flight. A message invalidated or reverted off screen marks a cached
-  copy dirty, to be read again. None of these read while Home isn't connected; losing the connection
-  cancels them and marks them dirty for the reconnect's snapshot. Starting foreground transcript work cancels in-flight
-  background reads (prefetch, cached refreshes, active ancestry), natural triggers skip
-  starting new background reads while an initial transcript request for the selected
-  session is in flight (`isInitialTranscriptInFlight`), and when foreground loading ends
-  `HomeFeature` re-triggers `resolveActiveAncestry` once for unresolved active sessions
-  and refreshes up to 16 cancelled/skipped cached sessions (`dirtyCachedTranscriptIDs`)
-  once before clearing the set.
+  (`sessionDrawerArrived`), a row held 80 ms (`drawerRowPressed`; a quick tap skips the
+  speculative read so `sessionTapped` owns the request), a cached session 2 s after live
+  events, and keep the stream 30 s in the background (`BackgroundTimeClient`). Tracked
+  in `backgroundTranscriptReads` (`.delayed` vs `.fetching`), a read wanted now joins
+  one already on the wire for the same session instead of restarting it, so opening the
+  drawer then resting on a row reads it once, while a delayed read (live events, a dirty
+  drain) still replaces one in flight. A message invalidated or reverted off screen marks
+  a cached copy dirty to be read again, while live SSE events or `snapshotRefreshed`
+  timestamp/idle/status changes cancel any uncached background read so `sessionTapped`
+  never adopts a stale pre-event snapshot. None of these read while Home isn't connected;
+  losing the connection cancels them and marks them dirty for the reconnect's snapshot.
+  Starting foreground transcript work adopts a fresh in-flight `backgroundTranscriptReads`
+  preflight when tapping an uncached row and cancels all other in-flight background reads
+  (prefetch, cached refreshes, active ancestry); natural triggers skip starting new
+  background reads while an initial transcript request for the selected session is in
+  flight (`isInitialTranscriptInFlight`), and when foreground loading ends `HomeFeature`
+  re-triggers `resolveActiveAncestry` once for unresolved active sessions and refreshes
+  up to 16 cancelled/skipped cached sessions (`dirtyCachedTranscriptIDs`) once before
+  clearing the set.
 - `MotionAuditTests.testReturnTo…` (each shape, place, and mode is its own test).
 
 ## Sends and pending messages
@@ -870,14 +961,19 @@ change must keep, and the tests that pin them.
   dragging or dismissing the keyboard keeps that flight alive to its landing.
   synchronous scroll-follow uses current model geometry. Probes resolve through
   the grouped user message ID, including image-only `-images` transport items.
-  Hold one fully landed display frame before revealing the real image, then fade
-  the copy over those live pixels so a pending-to-delivered brightness change
-  cannot leave a stale snapshot at the handoff.
+  Hold one fully landed display frame (aligned within one physical pixel, bounded
+  by a 0.25 s deadline; never re-gated once the fade starts) before revealing the
+  real image, then fade the copy over those live pixels so a pending-to-delivered
+  brightness change cannot leave a stale snapshot at the handoff. Thumbnails resolve
+  with `mediaHash` so restored drafts fly from warm cache, and sends that bypass
+  `sendMessage` (dictation ↑, hold-to-talk release, deferred uploads, Share Sheet)
+  fall back to visible/remembered sources or `composerFrame` slot rects.
   `transcript.send.imageDuration` (0.55 s) controls the
   shared send clock. Mixed text/files/location content keeps the existing send
-  presentation with flown image slots cut out; an image-only row preserves its
-  non-image content in a separate snapshot. Horizontal-strip clipping converges
-  with the copy on the same progress.
+  presentation with flown image slots cut out and flying images kept above the
+  bubble snapshot; an image-only row preserves its non-image content in a separate
+  snapshot. Horizontal-strip clipping converges with the copy on the same progress
+  and clears its mask when an offscreen strip yields a null or infinite clip.
   Reduce Motion fades copies at their destinations without travel;
   cancellation, reuse and a manual scroll restore the row and remove them.
   `SentImageFlightTests` guards ownership and live landings for 1/2/4 images,

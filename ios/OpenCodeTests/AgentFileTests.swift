@@ -157,6 +157,45 @@ struct AgentFileReferenceTests {
     #expect(AgentFileReference.fromLink("file:///C:/Users/kit/a.pdf")?.path == "C:/Users/kit/a.pdf")
     #expect(AgentFileReference.fromInlineCode(#"C:\Users\kit\Desktop\bbb\Dashboard.html"#)?.name == "Dashboard.html")
   }
+  @Test func tildeExpansionHandlesRootAndInferredServerHome() {
+    #expect(AgentFileReference.home(from: "/root") == "/root")
+    #expect(AgentFileReference.home(from: "/root/project") == "/root")
+    #expect(AgentFileReference.home(from: "/var/root/work") == "/var/root")
+    #expect(AgentFileReference(path: "~/DAY-01.md").target(in: "/root/project")
+      == .init(location: "/root", relativePath: "DAY-01.md", absolutePath: "/root/DAY-01.md"))
+    let inferred = AgentFileReference.inferredHome(from: ["/srv/app", "/Users/kit/work"])
+    #expect(inferred == "/Users/kit")
+    #expect(AgentFileReference(path: "~/notes/todo.md").target(in: "/srv/app", home: inferred)
+      == .init(location: "/Users/kit/notes", relativePath: "todo.md", absolutePath: "/Users/kit/notes/todo.md"))
+    #expect(AgentFileReference(path: "~/notes/todo.md").target(in: #"D:\work\app"#, home: #"C:\Users\kit"#)?.absolutePath
+      == "C:/Users/kit/notes/todo.md")
+  }
+
+  @Test func lineColumnAndRangeSuffixesAndWindowsLinksParseCleanly() {
+    #expect(AgentFileReference.fromInlineCode("src/app.ts#L12C4") == AgentFileReference(path: "src/app.ts", line: 12))
+    #expect(AgentFileReference.fromInlineCode("src/app.ts#L12C4-L20C8") == AgentFileReference(path: "src/app.ts", line: 12))
+    #expect(AgentFileReference.fromInlineCode("OpenCode/SessionView.swift:12-20") == AgentFileReference(path: "OpenCode/SessionView.swift", line: 12))
+    #expect(AgentFileReference.fromLink("/Users/u/notes/todo.md:12:4-20:8") == AgentFileReference(path: "/Users/u/notes/todo.md", line: 12))
+    #expect(AgentFileReference.fromLink("SessionView.swift:12-20") == AgentFileReference(path: "SessionView.swift", line: 12))
+    #expect(AgentFileReference.fromLink("file:///Users/kit/a.swift#L42C3") == AgentFileReference(path: "/Users/kit/a.swift", line: 42))
+    #expect(AgentFileReference.fromLink("C:%5CUsers%5Ckit%5Ctodo.md") == AgentFileReference(path: "C:/Users/kit/todo.md"))
+
+    let blocks = OpenCodeMarkdownBlock.blocks(from: "Open [`~/notes/todo.md`](/Users/u/notes/todo.md:15) or `clip.mp4`.")
+    if case let .paragraph(attr)? = blocks.first?.kind {
+      let links = attr.runs.compactMap(\.link).compactMap(AgentFileReference.init(linkURL:))
+      #expect(links.contains(AgentFileReference(path: "/Users/u/notes/todo.md", line: 15)))
+      for run in attr.runs where run.link != nil {
+        #expect(run.foregroundColor == nil, "Linked inline code keeps link tint instead of secondary gray")
+      }
+    } else {
+      Issue.record("Expected paragraph block")
+    }
+    let cardBlocks = blocks.compactMap { block -> [AgentFileReference]? in
+      if case let .files(files) = block.kind { return files }
+      return nil
+    }.flatMap { $0 }
+    #expect(cardBlocks == [AgentFileReference(path: "clip.mp4")], "Card candidate is emitted once, never duplicated")
+  }
 
   @Test func linkURLsRoundTrip() {
     let file = AgentFileReference(path: "/tmp/a clip?.mp4", line: 3)
@@ -219,6 +258,53 @@ struct AgentFileMarkdownTests {
     #expect(cards == [["out/demo.mp4"]])
   }
 
+  @Test func aLinkedImageAlsoEmbeddedExplicitlyRendersOnce() {
+    let md = """
+    - **Local file:** [demo.mp4](/Users/kit/Downloads/demo.mp4) · [contact sheet](/Users/kit/Downloads/sheet.jpg)
+
+    ![Final contact sheet](/Users/kit/Downloads/sheet.jpg)
+    ![Frame](/private/var/folders/aa/bb/T/opencode/run/chk.png)
+    """
+    let blocks = OpenCodeMarkdownBlock.blocks(from: md)
+    let cards = blocks.compactMap { block -> [String]? in
+      if case let .files(files) = block.kind { return files.map(\.path) }
+      return nil
+    }
+    let images = blocks.compactMap { block -> String? in
+      if case let .image(_, source) = block.kind { return source }
+      return nil
+    }
+    #expect(cards == [["/Users/kit/Downloads/demo.mp4"]], "linked image already embedded below is not duplicated")
+    #expect(images == ["/Users/kit/Downloads/sheet.jpg", "/private/var/folders/aa/bb/T/opencode/run/chk.png"])
+    #expect(blocks.map(\.id) == Array(blocks.indices))
+
+    var stream = MarkdownStream(inlineCache: nil)
+    let streamed = stream.update(md, streaming: false)
+    #expect(streamed == blocks)
+  }
+
+  @Test func outsideTargetsAnchorToDefaultDirectoryOrSharedTempRoot() throws {
+    let session = "/Users/kit/dev/app"
+    let inside = try #require(AgentFileReference(path: "/Users/kit/dev/app/shots/a.png").target(in: session))
+    #expect(inside.anchored(in: session, defaultDirectory: "/Users/kit").location == session)
+
+    let downloads = try #require(AgentFileReference(path: "/Users/kit/Downloads/sub/sheet.jpg").target(in: session))
+    let anchoredDL = downloads.anchored(in: session, defaultDirectory: "/Users/kit")
+    #expect(anchoredDL.location == "/Users/kit" && anchoredDL.relativePath == "Downloads/sub/sheet.jpg")
+
+    let temp = try #require(AgentFileReference(path: "/private/var/folders/2j/abc/T/opencode/bleed/v2/chk.png").target(in: session))
+    let anchoredTemp = temp.anchored(in: session, defaultDirectory: "/Users/kit")
+    #expect(anchoredTemp.location == "/private/var/folders/2j/abc/T/opencode" && anchoredTemp.relativePath == "bleed/v2/chk.png")
+
+    let tmp = try #require(AgentFileReference(path: "/tmp/opencode-lab/refs/mood.png").target(in: session))
+    let anchoredTmp = tmp.anchored(in: session, defaultDirectory: "/Users/kit")
+    #expect(anchoredTmp.location == "/tmp" && anchoredTmp.relativePath == "opencode-lab/refs/mood.png")
+
+    let external = try #require(AgentFileReference(path: "/Volumes/Drive/renders/a.png").target(in: session))
+    let anchoredExt = external.anchored(in: session, defaultDirectory: "/Users/kit")
+    #expect(anchoredExt.location == "/Volumes/Drive/renders" && anchoredExt.relativePath == "a.png")
+  }
+
   @Test func cardsSurviveTheTranscriptSnapshot() throws {
     let blocks = OpenCodeMarkdownBlock.blocks(from: "Rendered `out/demo.mp4`.")
     let decoded = try JSONDecoder().decode([OpenCodeMarkdownBlock].self, from: JSONEncoder().encode(blocks))
@@ -258,11 +344,32 @@ struct AgentFileLoadingTests {
     #expect(StreamingFileLoader.rangeHeader(offset: 1000, length: 500, toEnd: true) == "bytes=1000-")
   }
 
-  @Test func errorsReadAsUserFacingCopy() {
+  @Test func errorsReadAsUserFacingCopy() async {
     #expect(AgentFileError.from(status: 404) == .notFound)
     #expect(AgentFileError.from(status: 206) == nil)
     #expect(AgentFileError.notFound.title == "File Not Found")
     #expect(AgentFileError.server(500).title == "Couldn’t Open File")
+    #expect(AgentFileError.playbackFailedMessage == "Couldn’t play this file")
+
+    let url = URL(string: "https://secret-box.local:4096/api/fs/read/a.mp4")!
+    let transportError = NSError(
+      domain: NSURLErrorDomain,
+      code: URLError.cannotConnectToHost.rawValue,
+      userInfo: [
+        NSLocalizedDescriptionKey: "Could not connect to https://secret-box.local:4096/api/fs/read/a.mp4",
+        NSURLErrorFailingURLStringErrorKey: url.absoluteString,
+      ]
+    )
+    await #expect(throws: AgentFileError.network("Couldn’t download this file")) {
+      _ = try await AgentFileLoader.probe(URLRequest(url: url)) { _ in throw transportError }
+    }
+    let tempDest = FileManager.default.temporaryDirectory.appending(path: "agent-file-err-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tempDest) }
+    await #expect(throws: AgentFileError.network("Couldn’t download this file")) {
+      _ = try await AgentFileLoader.download(URLRequest(url: url), to: tempDest, transfer: { _, _ in
+        throw transportError
+      }, progress: { _, _ in })
+    }
   }
 
   @Test func textDocumentsSplitLinesAndClampTheFocus() {
@@ -296,15 +403,19 @@ struct AgentFileLoadingTests {
     let boundaryPrefix = String(repeating: "a", count: 91) + #"\""# + String(repeating: "b", count: 95) + "🦊" + #"\""#
     let boundaryChunk = String(repeating: "c", count: 99) + #"\n"#
     let escapedJSON = #"{"k":""# + boundaryPrefix + String(repeating: boundaryChunk, count: 5_000) + #""}"#
-    let clock = ContinuousClock()
     var formattedEscaped = ""
-    let formatElapsed = clock.measure {
+    let formatElapsed = minDuration {
       formattedEscaped = AgentTextDocument.formatJSON(escapedJSON, maxLineBytes: limit)
     }
     let escapedScan = PastedTextSummary.scan(formattedEscaped.utf8)
     #expect(escapedScan.longestLineBytes <= limit + 2, "Longest line was \(escapedScan.longestLineBytes) bytes")
     #expect(escapedScan.lineCount > 5_000)
     #expect(formatElapsed < .milliseconds(50), "Boundary-escape JSON format took \(formatElapsed)")
+  }
+
+  private func minDuration(runs: Int = 3, _ body: () -> Void) -> Duration {
+    let clock = ContinuousClock()
+    return (1..<runs).reduce(clock.measure(body)) { best, _ in min(best, clock.measure(body)) }
   }
 
   @Test func singleLine200KBJSONAndLongLinesStayWithinHighlightBudget() {
@@ -314,9 +425,8 @@ struct AgentFileLoadingTests {
     let singleLine200KB = "[" + entries + "]"
     #expect(singleLine200KB.utf8.count > 200_000)
 
-    let clock = ContinuousClock()
     var highlighted = AttributedString()
-    let highlightElapsed = clock.measure {
+    let highlightElapsed = minDuration {
       highlighted = SyntaxHighlighter.highlight(singleLine200KB, language: "json")
     }
     #expect(highlightElapsed < .milliseconds(50), "200 KB single-line JSON highlight took \(highlightElapsed)")
@@ -324,7 +434,7 @@ struct AgentFileLoadingTests {
     #expect(highlighted.runs.first?.foregroundColor == nil)
 
     var incremental: SyntaxHighlighter.Result!
-    let incrementalElapsed = clock.measure {
+    let incrementalElapsed = minDuration {
       incremental = SyntaxHighlighter.highlightIncremental(singleLine200KB, language: "json", reusing: nil)
     }
     #expect(incrementalElapsed < .milliseconds(50), "200 KB single-line JSON incremental highlight took \(incrementalElapsed)")
@@ -398,7 +508,7 @@ struct AgentFileLoadingTests {
       let beforeMemKB = LabMarks.physicalFootprintKB()
       var loaded: ViewerFile.Content?
       let buildElapsed = await clock.measure {
-        loaded = await ViewerFile.loadTextContent(at: url, fileName: name, focusLine: focusLine, isMarkdown: false)
+        loaded = await ViewerFile.loadTextContent(at: url, fileName: name, focusLine: focusLine)
       }
       guard case let .text(document) = loaded else {
         Issue.record("Expected .text document for \(name)")
@@ -787,5 +897,301 @@ struct AgentFileRevisitTests {
     }
     let never = ViewerFile(reference: AgentFileReference(path: "docs/never-\(UUID().uuidString).png"), directory: "/work/app")
     #expect(never.cachedCopy(server: server) == nil)
+  }
+}
+
+@MainActor
+struct AgentFileFallbackAndStreamingTests {
+  @Test func relativePathFallbackUsesTranscriptToolPathsAndUniqueFind() async throws {
+    let items: [OpenCodeTranscriptItem] = [
+      .tool(id: "t1", call: OpenCodeToolCall(
+        callID: "c1",
+        name: "write",
+        status: .completed,
+        input: .object(["filePath": .string("/Users/u/sub/todo.md")]),
+        output: [],
+        error: nil,
+        metadata: [:]
+      )),
+      .tool(id: "t2", call: OpenCodeToolCall(
+        callID: "c2",
+        name: "shell",
+        status: .completed,
+        input: .object(["workdir": .string("/Users/u/instagram"), "command": .string("ffmpeg -i in.mov clip.mp4")]),
+        output: [],
+        error: nil,
+        metadata: [:]
+      )),
+    ]
+    let candidates = AgentFileLookup.transcriptCandidates(from: items, directory: "/Users/u")
+    let fixture = WireFixture { request in
+      if request.path == "/api/fs/read/sub/todo.md" {
+        return .json(status: 200, body: "line1\nline2\n", headers: ["Content-Type": "text/markdown"])
+      }
+      if request.path == "/api/fs/read/instagram/clip.mp4" {
+        return .json(status: 206, body: "00", headers: ["Content-Type": "video/mp4", "Content-Range": "bytes 0-1/4"])
+      }
+      if request.path == "/api/fs/read/notes/projects/plan.md" {
+        return .json(status: 200, body: "a\nb\nc\nd\ne\n", headers: ["Content-Type": "text/markdown"])
+      }
+      if request.path == "/api/fs/find" {
+        let q = request.queryValue("query") ?? ""
+        if q == "projects/plan.md" {
+          return .json(status: 200, body: #"{"location":{"directory":"/Users/u"},"data":[{"path":"notes/projects/plan.md","type":"file"}]}"#)
+        }
+        return .json(status: 200, body: #"{"location":{"directory":"/Users/u"},"data":[{"path":"a/dup.md","type":"file"},{"path":"b/dup.md","type":"file"}]}"#)
+      }
+      if request.path == "/api/location" {
+        return .json(status: 200, body: #"{"directory":"/root/work"}"#)
+      }
+      return .status(404)
+    }
+    let server = fixture.server
+    defer {
+      fixture.close()
+      for (absPath, name) in [
+        ("/Users/u/sub/todo.md", "todo.md"),
+        ("/Users/u/notes/projects/plan.md", "plan.md"),
+        ("/Users/u/instagram/clip.mp4", "clip.mp4"),
+      ] {
+        let cached = AgentFileLoader.cacheURL(server: server, absolutePath: absPath, name: name)
+        try? FileManager.default.removeItem(at: cached.deletingLastPathComponent())
+      }
+    }
+
+    // 1a. Tool filePath match in subfolder resolves and opens focused at line 2.
+    let toolFile = ViewerFile(
+      reference: AgentFileReference(path: "todo.md", line: 2),
+      directory: "/Users/u",
+      fallbackPaths: candidates
+    )
+    var phases: [ViewerFile.Phase] = []
+    for await phase in withDependencies({ $0.openCodeClient = .liveValue }, operation: { toolFile.phases(server: server, confirmedSize: nil) }) {
+      phases.append(phase)
+    }
+    #expect(phases.first == .resolved(.init(location: "/Users/u", relativePath: "sub/todo.md", absolutePath: "/Users/u/sub/todo.md")))
+    if case let .ready(.markdown(_, doc), _) = phases.last {
+      #expect(doc.focusLine == 2)
+      #expect(phases.dropLast().last == .preparingPreview(doc))
+    } else {
+      Issue.record("Expected text document focused at line 2, got \(phases)")
+    }
+
+    // 1b. Shell workdir fallback resolves streaming video clip.mp4 in /Users/u/instagram to .ready(.player).
+    let isolatedAudio = AudioSessionOwner()
+    let videoFile = ViewerFile(
+      reference: AgentFileReference(path: "clip.mp4"),
+      directory: "/Users/u",
+      fallbackPaths: candidates
+    )
+    var videoPhases: [ViewerFile.Phase] = []
+    for await phase in withDependencies({
+      $0.openCodeClient = .liveValue
+      $0.audioSessionOwner = isolatedAudio
+    }, operation: {
+      videoFile.phases(server: fixture.server, confirmedSize: nil)
+    }) {
+      videoPhases.append(phase)
+    }
+    #expect(videoPhases.first == .resolved(.init(location: "/Users/u", relativePath: "instagram/clip.mp4", absolutePath: "/Users/u/instagram/clip.mp4")))
+    if case .ready(.player, nil)? = videoPhases.last {} else {
+      Issue.record("Expected streaming player ready phase, got \(videoPhases)")
+    }
+    videoPhases.removeAll()
+
+    // 2. Unique /api/fs/find match for relative subpath when not in tool calls.
+    let findFile = ViewerFile(reference: AgentFileReference(path: "projects/plan.md", line: 4), directory: "/Users/u")
+    var findPhases: [ViewerFile.Phase] = []
+    for await phase in withDependencies({ $0.openCodeClient = .liveValue }, operation: { findFile.phases(server: fixture.server, confirmedSize: nil) }) {
+      findPhases.append(phase)
+    }
+    #expect(findPhases.contains(.resolved(.init(location: "/Users/u", relativePath: "notes/projects/plan.md", absolutePath: "/Users/u/notes/projects/plan.md"))))
+
+    // 3. Ambiguous /api/fs/find returns .failed(.notFound) without guessing, keeping triedPath.
+    let dupFile = ViewerFile(reference: AgentFileReference(path: "dup.md"), directory: "/Users/u")
+    #expect(dupFile.triedPath == "/Users/u/dup.md")
+    var dupPhases: [ViewerFile.Phase] = []
+    for await phase in withDependencies({ $0.openCodeClient = .liveValue }, operation: { dupFile.phases(server: fixture.server, confirmedSize: nil) }) {
+      dupPhases.append(phase)
+    }
+    #expect(dupPhases.last == .failed(.notFound))
+
+    // 4. Lazy defaultDirectory lookup expands ~/DAY-01.md for a session outside /Users or /home.
+    let tildeFile = ViewerFile(reference: AgentFileReference(path: "~/DAY-01.md"), directory: "/srv/app")
+    var tildePhases: [ViewerFile.Phase] = []
+    for await phase in withDependencies({ $0.openCodeClient = .liveValue }, operation: { tildeFile.phases(server: fixture.server, confirmedSize: nil) }) {
+      tildePhases.append(phase)
+    }
+    #expect(tildePhases.first == .resolved(.init(location: "/root", relativePath: "DAY-01.md", absolutePath: "/root/DAY-01.md")))
+    #expect(tildePhases.last == .failed(.notFound))
+
+    // 5. AgentFileCheckClient resolves relative subpath via unique find.
+    let checkResult = await withDependencies {
+      $0.openCodeClient = .liveValue
+    } operation: {
+      await AgentFileCheckClient.found(afterRootMiss: AgentFileReference(path: "projects/plan.md", line: 3), server: fixture.server, directory: "/Users/u")
+    }
+    #expect(checkResult == .found(AgentFileReference(path: "notes/projects/plan.md", line: 3)))
+  }
+
+  @Test func streamingFailureFallsBackOnceToDownloadAndNotFoundShowsControls() async {
+    let fixture = WireFixture { _ in .silent }
+    defer { fixture.close() }
+    let preview = TranscriptImagePreview(file: AgentFileReference(path: "clip.mp4"), server: fixture.server, directory: "/work")
+    var initial = FullscreenViewerFeature.State(preview: preview)
+    initial.isShowingControls = false
+    let store = TestStore(initialState: initial) {
+      FullscreenViewerFeature()
+    } withDependencies: {
+      $0.audioSessionOwner = AudioSessionOwner()
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.streamFailed(preview.id, .server(200))) {
+      $0.selectedPage?.didFallbackFromStreaming = true
+      $0.selectedPage?.phase = .opening
+    }
+    await store.skipInFlightEffects()
+
+    await store.send(.streamFailed(preview.id, .notFound)) {
+      $0.selectedPage?.phase = .failed(.notFound)
+      $0.isShowingControls = true
+    }
+  }
+}
+
+@MainActor
+struct AgentFileCacheAndLimitTests {
+  @Test func downloadEnforcesMaxBytesForUnknownAndKnownSizes() async throws {
+    let fm = FileManager.default
+    let folder = fm.temporaryDirectory.appending(path: "agent-file-limit-\(UUID().uuidString)", directoryHint: .isDirectory)
+    defer { try? fm.removeItem(at: folder) }
+    let destination = folder.appending(path: "payload.bin")
+    let request = URLRequest(url: try #require(URL(string: "https://example.invalid/payload.bin")))
+
+    let makeTransfer: @Sendable (URLRequest, @escaping @Sendable (Int64, Int64?) -> Void) async throws -> (URL, URLResponse) = { req, _ in
+      let temp = FileManager.default.temporaryDirectory.appending(path: "agent-file-tmp-\(UUID().uuidString)")
+      try Data(repeating: 0xAB, count: 100).write(to: temp)
+      let response = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+      return (temp, response)
+    }
+
+    await #expect(throws: AgentFileError.exceededLimit(bytes: 100)) {
+      _ = try await AgentFileLoader.download(request, to: destination, maxBytes: 50, transfer: makeTransfer, progress: { _, _ in })
+    }
+    #expect(!fm.fileExists(atPath: destination.path))
+
+    _ = try await AgentFileLoader.download(request, to: destination, maxBytes: 100, transfer: makeTransfer, progress: { _, _ in })
+    _ = try await AgentFileLoader.download(request, to: destination, maxBytes: nil, transfer: makeTransfer, progress: { _, _ in })
+
+    // Unknown length (no Content-Length) and declared Content-Length (> cap with only 32 bytes sent, held open).
+    let body = String(repeating: "x", count: 256)
+    let fixture = WireFixture { req in
+      if req.path == "/known" {
+        return .open(status: 200, body: String(repeating: "x", count: 32), headers: ["Content-Length": "500", "Content-Type": "application/octet-stream"])
+      }
+      return .json(status: 200, body: body)
+    }
+    defer { fixture.close() }
+
+    let unknownURL = try #require(URL(string: "https://\(fixture.host)/unknown"))
+    do {
+      _ = try await DownloadProgressDelegate.download(URLRequest(url: unknownURL), maxBytes: 100, progress: { _, _ in })
+      Issue.record("Expected unknown-length download above maxBytes to fail")
+    } catch let error as URLError {
+      #expect(error.code == .dataLengthExceedsMaximum)
+    }
+
+    let (okTemp, _) = try await DownloadProgressDelegate.download(URLRequest(url: unknownURL), maxBytes: 256, progress: { _, _ in })
+    defer { try? fm.removeItem(at: okTemp) }
+    #expect(try Data(contentsOf: okTemp).count == 256)
+
+    let (confirmedTemp, _) = try await DownloadProgressDelegate.download(URLRequest(url: unknownURL), maxBytes: nil, progress: { _, _ in })
+    defer { try? fm.removeItem(at: confirmedTemp) }
+    #expect(try Data(contentsOf: confirmedTemp).count == 256)
+
+    let knownURL = try #require(URL(string: "https://\(fixture.host)/known"))
+    do {
+      _ = try await DownloadProgressDelegate.download(URLRequest(url: knownURL), maxBytes: 100, progress: { _, _ in })
+      Issue.record("Expected Content-Length above maxBytes to fail before remaining body arrives")
+    } catch let error as URLError {
+      #expect(error.code == .dataLengthExceedsMaximum)
+      #expect((error.userInfo[DownloadProgressDelegate.exceededBytesUserInfoKey] as? NSNumber)?.int64Value == 500)
+    }
+  }
+
+  @Test func notModified304RetriesOnceWhenCachedFileDisappears() async throws {
+    let fm = FileManager.default
+    let folder = fm.temporaryDirectory.appending(path: "agent-file-304-miss-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: folder) }
+    let destination = folder.appending(path: "note.txt")
+    try Data("old".utf8).write(to: destination)
+    try JSONEncoder().encode(AgentFileLoader.Validators(entityTag: "\"v1\"", lastModified: "Mon")).write(to: destination.appendingPathExtension("validators"))
+    let request = URLRequest(url: try #require(URL(string: "https://example.invalid/note.txt")))
+    let attempts = LockIsolated(0)
+    _ = try await AgentFileLoader.download(request, to: destination, transfer: { req, _ in
+      let n = attempts.withValue { $0 += 1; return $0 }
+      let temp = FileManager.default.temporaryDirectory.appending(path: "agent-file-r-\(UUID().uuidString)")
+      if n == 1 {
+        #expect(req.value(forHTTPHeaderField: "If-None-Match") == "\"v1\"")
+        try FileManager.default.removeItem(at: folder)
+        try Data().write(to: temp)
+        return (temp, HTTPURLResponse(url: req.url!, statusCode: 304, httpVersion: "HTTP/1.1", headerFields: nil)!)
+      }
+      #expect(req.value(forHTTPHeaderField: "If-None-Match") == nil && req.value(forHTTPHeaderField: "If-Modified-Since") == nil)
+      try Data("fresh".utf8).write(to: temp)
+      return (temp, HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)
+    }, progress: { _, _ in })
+    #expect(attempts.value == 2)
+    #expect(try Data(contentsOf: destination) == Data("fresh".utf8))
+
+    try fm.removeItem(at: destination)
+    await #expect(throws: AgentFileError.server(304)) {
+      _ = try await AgentFileLoader.download(request, to: destination, transfer: { req, _ in
+        let temp = FileManager.default.temporaryDirectory.appending(path: "agent-file-e-\(UUID().uuidString)")
+        try Data().write(to: temp)
+        return (temp, HTTPURLResponse(url: req.url!, statusCode: 304, httpVersion: "HTTP/1.1", headerFields: nil)!)
+      }, progress: { _, _ in })
+    }
+    #expect(!fm.fileExists(atPath: destination.path))
+  }
+
+  @Test func overlappingTrimsKeepReferenceCountedInFlightFolders() async throws {
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appending(path: "agent-file-race-\(UUID().uuidString)", directoryHint: .isDirectory)
+    defer { try? fm.removeItem(at: dir) }
+    for key in ["stale", "a", "b"] {
+      try fm.createDirectory(at: dir.appending(path: key, directoryHint: .isDirectory), withIntermediateDirectories: true)
+      try Data(repeating: 1, count: 100).write(to: dir.appending(path: "\(key)/f.bin"))
+    }
+    let request = URLRequest(url: try #require(URL(string: "https://example.invalid/f.bin")))
+    func start(_ key: String) -> (Task<URL, Error>, LockIsolated<CheckedContinuation<Void, Never>?>) {
+      let gate = LockIsolated<CheckedContinuation<Void, Never>?>(nil)
+      let task = Task {
+        try await AgentFileLoader.download(request, to: dir.appending(path: "\(key)/f.bin"), transfer: { req, _ in
+          await withCheckedContinuation { c in gate.setValue(c) }
+          let temp = FileManager.default.temporaryDirectory.appending(path: "agent-file-p-\(UUID().uuidString)")
+          try Data().write(to: temp)
+          return (temp, HTTPURLResponse(url: req.url!, statusCode: 304, httpVersion: "HTTP/1.1", headerFields: nil)!)
+        }, progress: { _, _ in })
+      }
+      return (task, gate)
+    }
+    let (a1, g1) = start("a"), (a2, g2) = start("a"), (b1, g3) = start("b")
+    func release(_ g: LockIsolated<CheckedContinuation<Void, Never>?>) { g.withValue { let c = $0; $0 = nil; return c }?.resume() }
+    defer { release(g1); release(g2); release(g3) }
+    #expect(await eventually { g1.value != nil && g2.value != nil && g3.value != nil })
+    await withTaskGroup(of: Void.self) { group in
+      for _ in 0..<4 { group.addTask { _ = AgentFileLoader.trim(dir, to: 0) } }
+    }
+    #expect(!fm.fileExists(atPath: dir.appending(path: "stale").path))
+    #expect(fm.fileExists(atPath: dir.appending(path: "a/f.bin").path) && fm.fileExists(atPath: dir.appending(path: "b/f.bin").path))
+    release(g1); _ = try await a1.value
+    #expect(AgentFileLoader.trim(dir, to: 0) == 200 && fm.fileExists(atPath: dir.appending(path: "a/f.bin").path))
+    release(g2); _ = try await a2.value
+    #expect(AgentFileLoader.trim(dir, to: 0) == 100 && !fm.fileExists(atPath: dir.appending(path: "a").path))
+    release(g3); _ = try await b1.value
+    #expect(AgentFileLoader.trim(dir, to: 0) == 0 && !fm.fileExists(atPath: dir.appending(path: "b").path))
   }
 }

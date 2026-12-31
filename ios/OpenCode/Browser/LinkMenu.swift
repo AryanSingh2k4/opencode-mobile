@@ -120,6 +120,7 @@ nonisolated extension DependencyValues {
 nonisolated struct PasteboardClient: Sendable {
   var setURL: @Sendable (URL) async -> Void
   var setString: @Sendable (String) async -> Void = { _ in }
+  var setImage: @MainActor @Sendable (UIImage) -> Void = { _ in }
   var string: @MainActor @Sendable () -> String? = { nil }
   var hasImages: @MainActor @Sendable () -> Bool = { false }
   /// Whether it holds an image: now, then again each time it changes or the
@@ -138,6 +139,7 @@ nonisolated extension PasteboardClient: DependencyKey {
       }
     },
     setString: { string in await MainActor.run { UIPasteboard.general.string = string } },
+    setImage: { UIPasteboard.general.image = $0 },
     string: {
       if let string = UIPasteboard.general.string,
          !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -317,6 +319,7 @@ nonisolated enum LinkMenuText {
 /// Text's typesetter) to find which link, if any, is under a point.
 @MainActor
 final class LinkHitLayout {
+  nonisolated deinit {}  // swiftlang/swift#88036; see ConnectionMonitor
   private let storage = NSTextStorage()
   private let layoutManager = NSLayoutManager()
   private let container = NSTextContainer()

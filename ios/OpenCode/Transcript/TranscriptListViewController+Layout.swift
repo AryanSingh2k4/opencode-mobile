@@ -15,8 +15,8 @@ extension TranscriptListViewController {
         return candidate.stableID
       }
     }
-    guard behavior.mode == .browsing || isUserScrolling else { return nil }
-    if let stableID = prependLayoutAnchor?.stableID, !isUserScrolling, dataSource.indexPath(for: .message(stableID)) != nil {
+    guard visit.behavior.mode == .browsing || isUserScrolling else { return nil }
+    if let stableID = visit.prependLayoutAnchor?.stableID, !isUserScrolling, dataSource.indexPath(for: .message(stableID)) != nil {
       return stableID
     }
     return readingStableID()
@@ -26,7 +26,7 @@ extension TranscriptListViewController {
   /// viewport when following (or above the tail anchor when holding a
   /// pre-tail update), or above the reading anchor row when browsing.
   func isAboveReadingAnchor(item: ItemID? = nil, _ frame: CGRect) -> Bool {
-    guard behavior.mode == .browsing || applyingPrefersTailAnchor || isUserScrolling else {
+    guard visit.behavior.mode == .browsing || applyingPrefersTailAnchor || isUserScrolling else {
       return frame.maxY <= collectionView.contentOffset.y
     }
     if let anchorID = activeBrowsingAnchorStableID() {
@@ -39,16 +39,20 @@ extension TranscriptListViewController {
         return frame.minY < anchorMinY - 0.5
       }
     }
-    guard behavior.mode == .browsing || isUserScrolling else {
+    guard visit.behavior.mode == .browsing || isUserScrolling else {
       return frame.maxY <= collectionView.contentOffset.y
     }
-    let readingTop = collectionView.contentOffset.y + collectionView.adjustedContentInset.top + 44
     return frame.maxY <= readingTop
   }
 
+  /// The line a browsing reader reads from, a sliver (44 pt) below the
+  /// header: what lies above it can move without them losing their place.
+  var readingTop: CGFloat {
+    collectionView.contentOffset.y + collectionView.adjustedContentInset.top + 44
+  }
 
   func layoutMetricsChanged(_ viewport: TranscriptScrollBehavior.Viewport) -> Bool {
-    guard let previous = lastLayoutViewport else { return true }
+    guard let previous = visit.lastLayoutViewport else { return true }
     return previous.contentHeight != viewport.contentHeight
       || previous.visibleHeight != viewport.visibleHeight
       || previous.trailingSpace != viewport.trailingSpace
@@ -65,19 +69,40 @@ extension TranscriptListViewController {
           configuration.entries.contains(where: { layoutMinY(for: $0.id) != nil })
     else { return false }
     hasLaidOutContent = true
-    arrivalsGlideAfter = CACurrentMediaTime() + BottomSpring.openingSettle
+    visit.arrivalsGlideAfter = CACurrentMediaTime() + BottomSpring.openingSettle
     if TranscriptMotionTrace.isActive { TranscriptMotionTrace.shared.note("first-frame", [:]) }
     LabMarks.mark("session_first_frame", sessionID: configuration.sessionID)
     LabMarks.mark("session_layout_done", sessionID: configuration.sessionID)
-    DispatchQueue.main.async { [weak self] in
-      self?.send(.firstContentFrameRendered)
-    }
+    scheduleFirstContentFrameRendered()
     return true
+  }
+
+  /// Sends `.firstContentFrameRendered` on the next display refresh after the
+  /// current `CATransaction` commits, keeping post-first-frame chrome/model/
+  /// family/prefetch work off Frame 1's main-thread budget.
+  func scheduleFirstContentFrameRendered() {
+    firstContentFrameLink?.invalidate()
+    let generation = sessionChangeGeneration
+    guard motionClock.schedulesDisplayLink(), view.window != nil, !readSceneInBackground() else {
+      firstContentFrameLink = nil
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.sessionChangeGeneration == generation else { return }
+        self.send(.firstContentFrameRendered)
+      }
+      return
+    }
+    firstContentFrameLink = DisplayLinkTarget.link { [weak self] link in
+      link.invalidate()
+      guard let self else { return }
+      self.firstContentFrameLink = nil
+      guard self.sessionChangeGeneration == generation else { return }
+      self.send(.firstContentFrameRendered)
+    }
   }
 
   func reportLayoutChanged() {
     let viewport = viewport
-    lastLayoutViewport = viewport
+    visit.lastLayoutViewport = viewport
     handleBehavior(.layoutChanged(viewport))
   }
 
@@ -94,7 +119,7 @@ extension TranscriptListViewController {
   }
 
   func layoutMinY(for entryID: String) -> CGFloat? {
-    entryStableIDs[entryID].flatMap(layoutMinY(forStableID:))
+    visit.entryStableIDs[entryID].flatMap(layoutMinY(forStableID:))
   }
 
   func layoutMinY(forStableID stableID: String) -> CGFloat? {
@@ -102,13 +127,13 @@ extension TranscriptListViewController {
   }
 
   func captureBrowsingLayoutAnchor(stableID: String? = nil) {
-    guard behavior.mode == .browsing || isUserScrolling, !isStartingReveal, revealGlide == nil,
+    guard visit.behavior.mode == .browsing || isUserScrolling, !visit.isStartingReveal, visit.revealGlide == nil,
           let id = stableID ?? readingStableID(),
           let minY = layoutMinY(forStableID: id) else {
-      prependLayoutAnchor = nil
+      visit.prependLayoutAnchor = nil
       return
     }
-    prependLayoutAnchor = (id, minY, minY - collectionView.contentOffset.y)
+    visit.prependLayoutAnchor = (id, minY, minY - collectionView.contentOffset.y)
   }
 
   func stabilizePrependLayoutAnchorToConvergence() {
@@ -127,16 +152,16 @@ extension TranscriptListViewController {
       }
     }
     if !isApplyingSnapshot, !isAnimatingDisclosure, !isExecutingCommands,
-       behavior.mode == .browsing || isUserScrolling, revealGlide == nil, !isScrollingToTop, keyboardMove == nil,
-       isUserScrolling || abs(collectionView.contentOffset.y - offsetBeforeStabilize) > 0.01 || prependLayoutAnchor == nil {
+       visit.behavior.mode == .browsing || isUserScrolling, visit.revealGlide == nil, !visit.isScrollingToTop, keyboardMove == nil,
+       isUserScrolling || abs(collectionView.contentOffset.y - offsetBeforeStabilize) > 0.01 || visit.prependLayoutAnchor == nil {
       captureBrowsingLayoutAnchor()
     }
   }
 
   func stabilizePrependLayoutAnchor() {
     guard !isApplyingSnapshot, !isAnimatingDisclosure, !isExecutingCommands,
-          behavior.mode == .browsing || isUserScrolling, revealGlide == nil, !isScrollingToTop, keyboardMove == nil,
-          var anchor = prependLayoutAnchor,
+          visit.behavior.mode == .browsing || isUserScrolling, visit.revealGlide == nil, !visit.isScrollingToTop, keyboardMove == nil,
+          var anchor = visit.prependLayoutAnchor,
           let currentMinY = layoutMinY(forStableID: anchor.stableID),
           abs(currentMinY - anchor.minY) > 0.01 else { return }
     let currentScreenY = currentMinY - collectionView.contentOffset.y
@@ -145,10 +170,10 @@ extension TranscriptListViewController {
     if abs(delta) > 0.01 {
       scrollTrace?.expectOffsetChange("prepend-self-size")
       handleBehavior(.viewportRode(by: delta))
-      adjustOffsetWithoutAnimation(by: delta, pastTheEnd: behavior.mode == .following || isUserScrolling)
+      adjustOffsetWithoutAnimation(by: delta, pastTheEnd: visit.behavior.mode == .following || isUserScrolling)
       anchor.screenY = currentMinY - collectionView.contentOffset.y
     }
-    prependLayoutAnchor = anchor
+    visit.prependLayoutAnchor = anchor
   }
 
 
@@ -159,7 +184,7 @@ extension TranscriptListViewController {
     let readingTop = visibleTop + 44
     let visibleEntries = collectionView.indexPathsForVisibleItems.sorted().compactMap { indexPath -> (stableID: String, frame: CGRect)? in
       guard case let .message(stableID)? = self.dataSource.itemIdentifier(for: indexPath),
-            case .entry? = self.messageRowsByStableID[stableID],
+            case .entry? = self.visit.messageRowsByStableID[stableID],
             let frame = self.layoutFrame(for: .message(stableID)) else { return nil }
       return (stableID, frame)
     }
@@ -169,7 +194,10 @@ extension TranscriptListViewController {
     // row's bottom stationary while letting the upper row grow upward.
     if let first = visibleEntries.first(where: { $0.frame.maxY > readingTop }) {
       if first.frame.minY < visibleTop - 0.5,
-         let below = visibleEntries.first(where: { $0.frame.minY >= visibleTop - 0.5 && $0.frame.maxY > readingTop }) {
+         // On screen: UIKit still lists a row this pass just pushed off it.
+         let below = visibleEntries.first(where: {
+           $0.frame.minY >= visibleTop - 0.5 && $0.frame.maxY > readingTop && $0.frame.minY < collectionView.bounds.maxY
+         }) {
         return below.stableID
       }
       return first.stableID
@@ -180,7 +208,7 @@ extension TranscriptListViewController {
   func firstVisibleStableID() -> String? {
     collectionView.indexPathsForVisibleItems.sorted().compactMap { indexPath -> String? in
       guard case let .message(stableID)? = dataSource.itemIdentifier(for: indexPath),
-            case .entry? = messageRowsByStableID[stableID] else { return nil }
+            case .entry? = visit.messageRowsByStableID[stableID] else { return nil }
       return stableID
     }.first
   }

@@ -85,6 +85,7 @@ nonisolated enum FloatingCallConnectTunables {
 @MainActor
 @Observable
 final class FloatingCallConnectMotion {
+  nonisolated deinit {}  // swiftlang/swift#88036; see ConnectionMonitor
   /// The shape while it lifts out of the call button or swells on connect;
   /// nil while it rests.
   private(set) var frame: CGRect?
@@ -460,8 +461,28 @@ struct FloatingCallStageGeometry: Equatable {
     return (FloatingCallStage(rawValue: near) ?? .orb, -drawn / span)
   }
 
-  private func clamp(_ value: CGFloat, _ low: CGFloat = 0, _ high: CGFloat = 1) -> CGFloat { min(high, max(low, value)) }
-  private func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat { a + (b - a) * t }
+  private func clamp(_ value: CGFloat, _ low: CGFloat = 0, _ high: CGFloat = 1) -> CGFloat {
+    FloatingCallMath.clamp(value, low, high)
+  }
+  private func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
+    FloatingCallMath.lerp(a, b, t)
+  }
+}
+
+nonisolated enum FloatingCallMath {
+  static func clamp(_ value: CGFloat, _ low: CGFloat = 0, _ high: CGFloat = 1) -> CGFloat {
+    min(high, max(low, value))
+  }
+
+  static func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
+    a + (b - a) * t
+  }
+
+  /// 0 below `low`, 1 above `high`, eased between.
+  static func smooth(_ low: CGFloat, _ high: CGFloat, _ value: CGFloat) -> CGFloat {
+    let t = clamp((value - low) / (high - low))
+    return t * t * (3 - 2 * t)
+  }
 }
 
 /// The shape's motion between stages, stepped on the display link. The shape

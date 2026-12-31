@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">ສະແດງຕົວຢ່າງ</string>
     <string name="media_file_show_source_description">ສະແດງລະຫັດຕົ້ນສະບັບ</string>
+    <string name="media_file_markdown_too_large">ກຳລັງສະແດງລະຫັດຕົ້ນສະບັບ — ໄຟລ໌ນີ້ໃຫຍ່ ຫຼືຊັບຊ້ອນເກີນໄປທີ່ຈະສະແດງຕົວຢ່າງ</string>
     <string name="media_file_unwrap_lines_description">ບໍ່ຕັດແຖວ</string>
     <string name="media_file_wrap_lines_description">ຕັດແຖວ</string>
     <string name="media_file_start_pip_description">ເລີ່ມຮູບຊ້ອນຮູບ</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">ກຳລັງດາວໂຫຼດເພື່ອແບ່ງປັນ</string>
     <string name="media_file_confirm_large_message">ໄຟລ໌ນີ້ມີຂະໜາດ %1$s. ດາວໂຫຼດເພື່ອເບິ່ງໃນອຸປະກອນນີ້ບໍ?</string>
     <string name="media_file_download">ດາວໂຫຼດ</string>
+    <string name="media_file_save_to_downloads">ບັນທຶກໃສ່ດາວໂຫຼດ</string>
+    <string name="media_file_saved_to_downloads">ບັນທຶກໃສ່ດາວໂຫຼດແລ້ວ</string>
+    <string name="media_file_save_failed">ບັນທຶກໄຟລ໌ໃສ່ດາວໂຫຼດບໍ່ໄດ້.</string>
     <string name="media_file_open_in_another_app">ເປີດໃນແອັບອື່ນ</string>
     <string name="media_file_no_app_message">ບໍ່ມີແອັບໃນອຸປະກອນນີ້ທີ່ເປີດໄຟລ໌ນີ້ໄດ້. ແບ່ງປັນເພື່ອບັນທຶກ ຫຼືສົ່ງໄປບ່ອນອື່ນ.</string>
     <string name="media_file_pdf_page_description">ໜ້າ %1$d ຈາກ %2$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">ເຊີບເວີສົ່ງຄຳຕອບທີ່ບໍ່ຄາດຄິດມາ.</string>
     <string name="media_file_error_over_limit">ໄຟລ໌ໃຫຍ່ເກີນຂີດຈຳກັດການດາວໂຫຼດ.</string>
     <string name="media_file_error_size_unknown">ເຊີບເວີບໍ່ໄດ້ແຈ້ງຂະໜາດຂອງໄຟລ໌ແນບ.</string>
+    <string name="media_file_error_cancelled">ການດາວໂຫຼດຖືກຍົກເລີກແລ້ວ.</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">ການດາວໂຫຼດ</string>
     <string name="media_file_downloading">ກຳລັງດາວໂຫຼດ…</string>
     <string name="media_file_downloading_size">ກຳລັງດາວໂຫຼດ %1$s</string>
     <string name="media_file_downloading_progress">ກຳລັງດາວໂຫຼດ %1$s ຈາກ %2$s</string>
@@ -102,6 +108,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">ເປີດ %1$s</string>
+    <string name="media_inline_audio_error">ຫຼິ້ນສຽງບໍ່ໄດ້</string>
+    <string name="media_inline_audio_format">ສຽງ</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">ກັບໄປທີ່ເຊດຊັນ</string>

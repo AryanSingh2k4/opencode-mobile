@@ -23,6 +23,12 @@
     <string name="drawer_new_session">Sesiune nouă</string>
     <string name="drawer_start_voice_call_description">Pornește un apel vocal</string>
 
+    <!-- Keyboard shortcuts -->
+    <string name="drawer_shortcuts_title">Sesiuni</string>
+    <string name="drawer_shortcut_search">Caută sesiuni</string>
+    <string name="drawer_shortcut_previous">Sesiunea anterioară</string>
+    <string name="drawer_shortcut_next">Sesiunea următoare</string>
+
     <!-- Archived page -->
     <string name="drawer_archived">Arhivate</string>
     <string name="drawer_archived_search_placeholder">Caută în arhivate</string>
@@ -39,20 +45,31 @@
     <string name="drawer_mark_as_unread">Marchează ca necitită</string>
     <string name="drawer_mute">Dezactivează notificările</string>
     <string name="drawer_unmute">Activează notificările</string>
-    <string name="drawer_hide">Ascunde</string>
     <string name="drawer_unhide">Reafișează</string>
     <string name="drawer_move_up">Mută în sus</string>
     <string name="drawer_move_down">Mută în jos</string>
 
     <!-- Section headers, shortcut rows and list footer -->
     <string name="drawer_section_pinned">Fixate</string>
-    <string name="drawer_section_recents">Recente</string>
-    <string name="drawer_section_open">Deschise</string>
-    <string name="drawer_section_today">Astăzi</string>
-    <string name="drawer_section_older">Mai vechi</string>
-    <string name="drawer_show_all">Afișează tot</string>
-    <string name="drawer_all_projects">Toate proiectele</string>
+    <string name="drawer_section_recent">Recente</string>
+    <string name="drawer_section_unread">Necitite</string>
+    <string name="drawer_section_running">Se execută</string>
+    <string name="drawer_section_projects">Proiecte</string>
+    <string name="drawer_section_collapsed_state">Restrâns</string>
+    <string name="drawer_section_expanded_state">Extins</string>
+    <plurals name="drawer_show_more">
+        <item quantity="one">Afișează încă %1$d</item>
+        <item quantity="few">Afișează încă %1$d</item>
+        <item quantity="other">Afișează încă %1$d</item>
+    </plurals>
     <string name="drawer_new_session_in_project">Sesiune nouă în %1$s</string>
+    <string name="drawer_list_options">Opțiuni listă</string>
+    <string name="drawer_list_options_group_by">Grupează după</string>
+    <string name="drawer_list_options_show">Afișează</string>
+    <string name="drawer_list_options_time">Timp</string>
+    <string name="drawer_list_options_project_subtitle">Ascuns la gruparea după proiect</string>
+    <string name="drawer_list_options_count">Număr de sesiuni</string>
+    <string name="drawer_list_options_count_subtitle">Pe secțiunile restrânse</string>
     <plurals name="drawer_catch_up_session_count">
         <item quantity="one">%1$d sesiune</item>
         <item quantity="few">%1$d sesiuni</item>
@@ -83,11 +100,6 @@
         <item quantity="other">Ștergi %1$d de sesiuni?</item>
     </plurals>
     <string name="drawer_delete_sessions_message">Acestea vor fi șterse de pe server pentru toți clienții.</string>
-
-    <!-- Inbox Sidebar -->
-    <string name="drawer_inbox_needs_input">E nevoie de tine</string>
-    <string name="drawer_inbox_working">De lucru</string>
-    <string name="drawer_inbox_unread">Necitite</string>
 
     <!-- Drawer button -->
     <string name="drawer_button_open_sessions_description">Deschide sesiunile</string>
@@ -147,6 +159,7 @@
         <item quantity="few">Nu s-au putut șterge %1$d sesiuni</item>
         <item quantity="other">Nu s-au putut șterge %1$d de sesiuni</item>
     </plurals>
+    <string name="drawer_rename_session_error">Nu s-a putut redenumi „%1$s”</string>
     <string name="drawer_archive_error">Nu s-a putut arhiva „%1$s”</string>
     <plurals name="drawer_archive_sessions_error">
         <item quantity="one">Nu s-a putut arhiva %1$d sesiune</item>

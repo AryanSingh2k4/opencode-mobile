@@ -55,7 +55,7 @@ nonisolated enum MarkdownTailHeal {
     var first = lines.count - 1
     // A table row heals only its last cell.
     if last.trimmingCharacters(in: .whitespaces).hasPrefix("|") {
-      guard let bar = last.lastIndex(of: "|") else { return nil }
+      guard let bar = OpenCodeMarkdownBlock.lastTableSeparatorIndex(in: last) else { return nil }
       return last.index(after: bar)
     }
     let quoted = last.trimmingCharacters(in: .whitespaces).hasPrefix(">")
@@ -207,7 +207,13 @@ nonisolated enum MarkdownTailHeal {
           && !(isSingleStar && isAlnum(prev) && !wordHadEm)
         let canClose = !isSpace(prev) && !(isUnderscore && isAlnum(next))
         if c == 0x2A, run >= 2 || canOpen { wordHadEm = true }
-        if c == 0x7E, run > 2 {
+        if c == 0x7E, run != 2 {
+          // Only `~~` strikes through. A single `~` that ends the text and
+          // could close while a `~~` is open is half of its closer.
+          if run == 1, i + 1 == n, canClose, counts[c, default: 0] > 0 {
+            while stack[stack.count - 1].ch != c { pop() }
+            stack[stack.count - 1].len = 1
+          }
           i += run
           continue
         }

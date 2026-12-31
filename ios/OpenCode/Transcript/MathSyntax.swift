@@ -4,7 +4,8 @@ import Foundation
 /// display `$$…$$` and `\[…\]` on lines of their own. Code spans, code
 /// blocks, and escaped dollars are never math, and neither is currency:
 /// an opening `$` is followed by a non-space, its closing `$` follows a
-/// non-space and isn't followed by a digit, so “$5 and $10” stays text.
+/// non-space and isn't followed by a letter, digit or `_`, so “$5 and $10”
+/// and “$HOME/$USER” stay text.
 nonisolated enum MathSyntax {
   /// How inline math was written, so copying a reply gives it back as is.
   enum Delimiter: String, CaseIterable, Sendable {
@@ -64,6 +65,7 @@ nonisolated enum MathSyntax {
     var masked = ""
     var spans: [InlineSpan] = []
     var index = 0
+    var hasNoClosingParen = false
 
     func math(_ source: ArraySlice<Character>, _ delimiter: Delimiter) {
       masked += placeholder(spans.count)
@@ -84,17 +86,21 @@ nonisolated enum MathSyntax {
         continue
       }
       if character == "\\", index + 1 < characters.count {
-        if characters[index + 1] == "(",
-           let close = find(["\\", ")"], in: characters, from: index + 2),
-           isSource(characters[(index + 2)..<close]) {
-          math(characters[(index + 2)..<close], .parenthesis)
-          index = close + 2
-        } else {
-          // An escape: `\$` is a dollar sign, never a delimiter.
-          masked.append(character)
-          masked.append(characters[index + 1])
-          index += 2
+        if characters[index + 1] == "(", !hasNoClosingParen {
+          if let close = find(["\\", ")"], in: characters, from: index + 2) {
+            if isSource(characters[(index + 2)..<close]) {
+              math(characters[(index + 2)..<close], .parenthesis)
+              index = close + 2
+              continue
+            }
+          } else {
+            hasNoClosingParen = true
+          }
         }
+        // An escape: `\$` is a dollar sign, never a delimiter.
+        masked.append(character)
+        masked.append(characters[index + 1])
+        index += 2
         continue
       }
       if character == "$" {
@@ -186,23 +192,39 @@ nonisolated enum MathSyntax {
   }
 
   /// The first unescaped occurrence of `pattern`.
-  private static func find(_ pattern: [Character], in characters: [Character], from start: Int) -> Int? {
+  static func find(_ pattern: [Character], in characters: [Character], from start: Int) -> Int? {
     var index = start
     while index + pattern.count <= characters.count {
-      if characters[index] == "\\", pattern.first != "\\" {
+      if characters[index..<index + pattern.count].elementsEqual(pattern) { return index }
+      if characters[index] == "\\" {
         index += 2
         continue
       }
-      if Array(characters[index..<index + pattern.count]) == pattern { return index }
       index += 1
     }
     return nil
   }
 
+  /// What may follow the `$` closing inline math.
+  enum ClosingBoundary: Sendable {
+    /// No ASCII letter, digit or `_`, as on desktop: `$HOME/$USER` stays text.
+    case word
+    /// No digit. Table rows split cells this way, so `$|x|$th` keeps its cell.
+    case digit
+
+    func allows(_ next: Character) -> Bool {
+      if next.isNumber { return false }
+      switch self {
+      case .digit: return true
+      case .word: return !(next == "_" || (next.isASCII && next.isLetter))
+      }
+    }
+  }
+
   /// The `$` closing one opened just before `start`, by the currency rules.
   /// Only the next unescaped `$` can close it, and inline `$` math stays on
   /// one line.
-  private static func closingDollar(in characters: [Character], from start: Int) -> Int? {
+  static func closingDollar(in characters: [Character], from start: Int, boundary: ClosingBoundary = .word) -> Int? {
     guard start < characters.count, !characters[start].isWhitespace, characters[start] != "$" else { return nil }
     var index = start
     while index < characters.count {
@@ -214,7 +236,7 @@ nonisolated enum MathSyntax {
       if character.isNewline { return nil }
       if character == "$" {
         guard !characters[index - 1].isWhitespace else { return nil }
-        if index + 1 < characters.count, characters[index + 1].isNumber { return nil }
+        if index + 1 < characters.count, !boundary.allows(characters[index + 1]) { return nil }
         return index
       }
       index += 1
@@ -222,7 +244,7 @@ nonisolated enum MathSyntax {
     return nil
   }
 
-  private static func isSource(_ characters: ArraySlice<Character>) -> Bool {
+  static func isSource(_ characters: ArraySlice<Character>) -> Bool {
     characters.contains { !$0.isWhitespace }
   }
 }

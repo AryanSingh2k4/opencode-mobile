@@ -1,13 +1,9 @@
 import ComposableArchitecture
 import Foundation
 
-/// Inbox Sidebar (experimental): the drawer as an inbox, one item per
-/// session, sorted Needs your input, then unread, then newest. Rows come from
-/// Home's state (`HomeFeature.State.inboxSidebarRows`); this reducer owns
 /// Archive and the Archived page (`InboxSidebarFeature+Archived.swift`:
-/// the server's archived sessions, searched and paged, and Unarchive), which
-/// Home doesn't already have, and the selection for bulk actions
-/// (`InboxSidebarFeature+Selection.swift`).
+/// the server's archived sessions, searched and paged, and Unarchive).
+/// Named for the retired Inbox Sidebar experiment, which brought them.
 @Reducer
 struct InboxSidebarFeature {
   @ObservableState
@@ -20,8 +16,6 @@ struct InboxSidebarFeature {
     var archiveError: String?
     /// The Archived page and the list behind its row.
     var archived = ArchivedSessions()
-    /// Selecting sessions for a bulk action (`InboxSidebarFeature+Selection.swift`).
-    var selection: InboxSidebarSelection?
   }
 
   @ObservableState
@@ -35,7 +29,6 @@ struct InboxSidebarFeature {
     case archiveResponse(sessionID: String, title: String, error: OpenCodeClientError?)
     case archiveErrorCleared
     case archived(ArchivedAction)
-    case selection(SelectionAction)
   }
 
   @Dependency(\.continuousClock) var clock
@@ -48,7 +41,6 @@ struct InboxSidebarFeature {
     case archivedList
     case archivedSearch
     case unarchive(String)
-    case bulkArchive
   }
 
   var body: some Reducer<State, Action> {
@@ -76,7 +68,7 @@ struct InboxSidebarFeature {
         state.status.archivedIDs.remove(sessionID)
         guard let error else { return .none }
         AppLog.network.notice("Archive failed: \(error.logSummary)")
-        return failed(&state, "Couldn’t archive “\(title)”. \(error.message)")
+        return failed(&state, Self.errorMessage("Couldn’t archive “\(title)”", for: error))
 
       case .archiveErrorCleared:
         state.status.archiveError = nil
@@ -84,11 +76,14 @@ struct InboxSidebarFeature {
 
       case let .archived(action):
         return reduceArchived(into: &state, action: action)
-
-      case let .selection(action):
-        return reduceSelection(into: &state, action: action)
       }
     }
+  }
+
+  /// Combines a “Couldn’t …” summary with `error`'s detail when safe to show.
+  nonisolated static func errorMessage(_ summary: String, for error: OpenCodeClientError) -> String {
+    guard let detail = ServerConnectionNotice.sanitizedDetail(error.message) else { return summary }
+    return "\(summary). \(detail)"
   }
 
   /// Shows `message` over the list for a few seconds.
@@ -103,21 +98,12 @@ struct InboxSidebarFeature {
   }
 }
 
-/// One session as the Inbox Sidebar shows it.
+/// One session as the Archived page shows it.
 nonisolated struct InboxSidebarRow: Equatable, Identifiable, Sendable {
-  enum Line: Equatable, Sendable {
-    case needsInput
-    case working
-    /// The latest reply's opening prose, on one line.
-    case reply(String)
-    case none
-  }
-
   var id: String
   var title: String
-  var project: String?
-  var line: Line
-  var unread: Bool
+  var project: String? { resolvedProject?.name }
+  var resolvedProject: OpenCodeProject? = nil
   var updatedAt: Date
 }
 
@@ -145,59 +131,9 @@ extension HomeFeature.State {
     get { InboxSidebarFeature.State(server: server, status: inboxSidebarStatus) }
     set { inboxSidebarStatus = newValue.status }
   }
-
-  /// Every listed session except archived ones: Needs your input first, then
-  /// unread, then most recent.
-  func inboxSidebarRows() -> [InboxSidebarRow] {
-    let status = statusSnapshot()
-    let rows = inboxSidebarSessions().map { session -> InboxSidebarRow in
-      let indicator = status.indicator(for: session)
-      let line: InboxSidebarRow.Line = switch indicator {
-      case .attention: .needsInput
-      case .running: .working
-      case .unread, .none:
-        cachedTranscriptItems(for: session).flatMap(InboxSidebarRow.replySnippet).map { .reply($0) } ?? .none
-      }
-      let project = OpenCodeProject.resolved(for: session, in: projects).name
-      return InboxSidebarRow(
-        id: session.id,
-        title: session.title,
-        project: project.isEmpty ? nil : project,
-        line: line,
-        unread: status.isUnread(session) && !status.isMuted(session.id),
-        updatedAt: session.updatedAt
-      )
-    }
-    return rows.sorted { a, b in
-      let aInput = a.line == .needsInput, bInput = b.line == .needsInput
-      if aInput != bInput { return aInput }
-      if a.unread != b.unread { return a.unread }
-      return a.updatedAt > b.updatedAt
-    }
-  }
 }
 
 extension InboxSidebarRow {
-  /// The newest reply's first prose block, flattened to one line.
-  static func replySnippet(_ items: [OpenCodeTranscriptItem]) -> String? {
-    for item in items.reversed() {
-      guard case let .assistantMarkdown(_, blocks, _) = item else { continue }
-      for block in blocks {
-        switch block.kind {
-        case let .paragraph(text), let .listItem(_, _, text), let .numberedItem(_, text),
-             let .blockquote(text), let .heading(_, text):
-          let line = String(text.characters)
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-          if !line.isEmpty { return String(line.prefix(200)) }
-        case .code, .table, .image, .pullRequest, .divider, .files, .math, .mermaid:
-          continue
-        }
-      }
-    }
-    return nil
-  }
-
   /// A short age: “now”, “5m”, “3h”, “2d”, then the date.
   static func age(of date: Date, now: Date, calendar: Calendar = .current, locale: Locale = .autoupdatingCurrent) -> String {
     let seconds = max(now.timeIntervalSince(date), 0)

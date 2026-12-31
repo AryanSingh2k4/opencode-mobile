@@ -9,8 +9,8 @@ extension GauntletTests {
       appearanceOverride = appearance
       try await connectDrawer()
       for session in [id(6), id(7)] where !status(session).contains("Pinned") {
-        drawerRow(session).press(forDuration: 0.8)
-        tap(app.buttons["Pin"])
+        holdForMenu(drawerRow(session), duration: 0.8)
+        try withoutSettling { tap(app.buttons["Pin"]) }
         try await waitUntil(timeout: 2) { self.status(session).contains("Pinned") }
       }
       try await act("ask", ["sessionID": id(7)])
@@ -40,8 +40,8 @@ extension GauntletTests {
       XCTAssertEqual(edge, 20, accuracy: 3, "One leading edge, 20 pt in, with no gutter before it")
       // A header's text sits at the bottom of its cell, below the room above
       // it, so its whole cell is searched rather than a strip at its middle.
-      for header in ["Pinned", "Recents"] {
-        let cell = app.staticTexts[header].frame
+      for header in ["drawer-section-pinned", "drawer-section-recents"] {
+        let cell = app.buttons[header].frame
         let ink = try inkColumns(in: CGRect(x: 0, y: cell.minY, width: 200, height: cell.height)).firstIndex(of: true).map(CGFloat.init)
         XCTAssertEqual(try XCTUnwrap(ink), edge, accuracy: 2, "\(header) starts on the title's edge")
       }
@@ -236,8 +236,8 @@ extension GauntletTests {
       appearanceOverride = appearance
       try await connectDrawer()
       if !status(id(6)).contains("Pinned") {
-        drawerRow(id(6)).press(forDuration: 0.8)
-        tap(app.buttons["Pin"])
+        holdForMenu(drawerRow(id(6)), duration: 0.8)
+        try withoutSettling { tap(app.buttons["Pin"]) }
         try await waitUntil(timeout: 2) { self.status(self.id(6)).contains("Pinned") }
       }
       try await Task.sleep(for: .milliseconds(600))
@@ -263,14 +263,14 @@ extension GauntletTests {
       }
       let catchUp = app.buttons["drawer-catch-up"]
       if catchUp.waitForExistence(timeout: 2) {
-        catchUp.press(forDuration: 1.0)
-        tap(app.buttons["Mark All as Read"])
+        holdForMenu(catchUp, duration: 1.0)
+        try withoutSettling { tap(app.buttons["Mark all as read"]) }
       }
       // Anything the fixture's clock finished meanwhile is read too.
       try await Task.sleep(for: .milliseconds(800))
       for index in 1...8 where status(id(index)).contains("Unread") {
-        drawerRow(id(index)).press(forDuration: 1.0)
-        if app.buttons["Mark as Read"].waitForExistence(timeout: 3) { tap(app.buttons["Mark as Read"]) }
+        holdForMenu(drawerRow(id(index)), duration: 1.0)
+        if app.buttons["Mark as Read"].waitForExistence(timeout: 3) { try withoutSettling { tap(app.buttons["Mark as Read"]) } }
         try await Task.sleep(for: .milliseconds(500))
       }
       let quiet = (1...8).allSatisfy { index in
@@ -295,8 +295,8 @@ extension GauntletTests {
   func testDrawerRowHoldLeavesNothingBehind() async throws {
     try await connectDrawer()
     if !status(id(6)).contains("Pinned") {
-      drawerRow(id(6)).press(forDuration: 0.8)
-      tap(app.buttons["Pin"])
+      holdForMenu(drawerRow(id(6)), duration: 0.8)
+      try withoutSettling { tap(app.buttons["Pin"]) }
       try await waitUntil(timeout: 2) { self.status(self.id(6)).contains("Pinned") }
     }
     let lift = app.descendants(matching: .any)["drawer-lift-view"]
@@ -331,17 +331,17 @@ extension GauntletTests {
       thenHoldForDuration: 0
     )
     if app.buttons["Unpin"].exists {
-      app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.96)).tap()
+      dismissMenu()
       try await waitUntil(timeout: 3) { !self.app.buttons["Unpin"].exists }
     }
     let card = row.frame.insetBy(dx: -24, dy: -24)
-    row.press(forDuration: 1.0)
+    holdForMenu(row, duration: 1.0)
     XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 3))
     // Past the first hold's release: the lifted row still shows on its card.
     try await Task.sleep(for: .milliseconds(1_200))
     XCTAssertGreaterThan(try app.inkFraction(in: card), 0.005, "The second hold's lifted row stays on its card")
     capture("hold-second-within-a-second")
-    tap(app.buttons["Unpin"])
+    try withoutSettling { tap(app.buttons["Unpin"]) }
     try await waitUntil(timeout: 3) { !self.status(self.id(6)).contains("Pinned") }
     try await Task.sleep(for: .milliseconds(1_500))
     XCTAssertFalse(lift.exists, "Unpin leaves no lifted row behind")
@@ -447,9 +447,12 @@ extension GauntletTests {
         let resting = row.frame
         holdForMenu(row, duration: 0.8)
         XCTAssertTrue(app.buttons[name == "pinned" ? "Unpin" : "Pin"].waitForExistence(timeout: 3), "\(name): the menu is open")
+        XCTAssertTrue(app.buttons["Rename"].exists)
+        XCTAssertTrue(app.buttons["Mark as read"].exists || app.buttons["Mark as unread"].exists)
+        XCTAssertTrue(app.buttons["Hide"].exists)
         XCTAssertTrue(app.buttons["Delete"].exists)
-        XCTAssertTrue(app.buttons["Mark as Read"].exists || app.buttons["Mark as Unread"].exists)
-        XCTAssertTrue(app.buttons["Mute"].exists || app.buttons["Unmute"].exists)
+        XCTAssertFalse(app.buttons["Mute"].exists || app.buttons["Unmute"].exists)
+        XCTAssertFalse(app.buttons["Archive"].exists)
         // UIKit labels the menu's lifted platter Preview: here it's the row's
         // height, not a session drawn above the menu.
         let platter = app.descendants(matching: .any)["Preview"]
@@ -571,10 +574,10 @@ extension GauntletTests {
     // Delete, from the hold menu, still asks first.
     try await openDrawer()
     let target = drawerRow(id(8))
-    target.press(forDuration: 0.8)
+    holdForMenu(target, duration: 0.8)
     let delete = app.buttons["Delete"]
     XCTAssertTrue(delete.waitForExistence(timeout: 3))
-    tap(delete)
+    try withoutSettling { tap(delete) }
     XCTAssertTrue(text(containing: "removes the session from the server for all clients").waitForExistence(timeout: 3))
     capture("drawer-delete-confirmation-\(appearance)")
     tap(app.buttons.matching(identifier: "Delete").allElementsBoundByIndex.last ?? app.buttons["Delete"])

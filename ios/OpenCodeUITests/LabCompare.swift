@@ -326,7 +326,7 @@ final class LabCompareTests: SessionLabUITestCase {
   }
 
   func openLabSession(_ checkpoint: String, launchArguments: [String] = []) async throws {
-    try await start(mode: checkpoint, expectsReview: false, sessionTitle: "Session rendering lab", launchArguments: launchArguments)
+    try await start(mode: checkpoint, launchArguments: launchArguments)
   }
 
   /// Launch arguments per scripted scenario (`--scenario`).
@@ -721,8 +721,8 @@ final class LabCompareTests: SessionLabUITestCase {
   func testReturnToASessionWithANewMessage() async throws {
     tracesMotion = true
     defer { tracesMotion = false }
-    addTeardownBlock { @MainActor in
-      _ = try? await self.fixture(path: "/lab/latency", body: ["ms": 0])
+    addSyncTeardown {
+      self.fixtureSync(path: "/lab/latency", body: ["ms": 0])
     }
     try await openLabSession("long", launchArguments: ["-lab-motion-trace", "-lab-scroll-trace"])
     XCTAssertTrue(text(containing: "Review detail 12:").waitForExistence(timeout: 10))
@@ -1076,8 +1076,6 @@ final class LabCompareTests: SessionLabUITestCase {
     env["OPENCODE_LAB_DISABLE_TRANSCRIPT_DISK_CACHE"] = "1"
     try await start(
       mode: "empty",
-      expectsReview: false,
-      sessionTitle: "Session rendering lab",
       launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark") + ["-lab-mark-handoff-trace"],
       environment: env
     )
@@ -1093,10 +1091,10 @@ final class LabCompareTests: SessionLabUITestCase {
     XCTAssertTrue(deadServer.waitForExistence(timeout: 5))
     tap(deadServer)
 
-    let manualButton = app.buttons["Enter a Server Manually"]
-    XCTAssertTrue(manualButton.waitForExistence(timeout: 10))
-    tap(manualButton)
-    let cancelButton = app.navigationBars.buttons["Cancel"]
+    let addServerButton = app.buttons["Add Server"]
+    XCTAssertTrue(addServerButton.waitForExistence(timeout: 10))
+    tap(addServerButton)
+    let cancelButton = app.buttons["Cancel"].firstMatch
     XCTAssertTrue(cancelButton.waitForExistence(timeout: 5))
     tap(cancelButton)
     try await waitUntil(timeout: 5) { !cancelButton.exists }
@@ -1220,8 +1218,6 @@ final class LabCompareTests: SessionLabUITestCase {
     env["OPENCODE_LAB_SERVER_NAME"] = "My Mac"
     try await start(
       mode: "intro",
-      expectsReview: false,
-      sessionTitle: "Session rendering lab",
       launchArguments: interfaceStyleArguments(LabCompare.appearance ?? "dark"),
       environment: env
     )
@@ -1324,7 +1320,7 @@ final class LabCompareTests: SessionLabUITestCase {
     try await Task.sleep(for: .seconds(0.8))
 
     try await openDrawer()
-    let recents = app.staticTexts["Recents"]
+    let recents = app.buttons["drawer-section-recents"]
     XCTAssertTrue(recents.waitForExistence(timeout: 8))
     func sessionRow(_ prefix: String) -> XCUIElement {
       app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'drawer-session-row-' AND label BEGINSWITH %@", prefix)).firstMatch

@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">A shell kimenetének megjelenítése</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">Cél megjelenítése</string>
+    <string name="session_goal_capsule">Cél</string>
     <string name="session_goal_following">Cél követése</string>
     <string name="session_goal_paused">Cél szüneteltetve</string>
     <string name="session_goal_reached">Cél elérve</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">Olvasatlan</string>
     <string name="session_mute">Némítás</string>
     <string name="session_muted">Némított</string>
+    <string name="session_open_at_launch">Megnyitás indításkor</string>
     <string name="session_compact">Kompakt</string>
     <string name="session_fork">Elágazás</string>
     <string name="session_toggle_on_description">Bekapcsolva</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">Fotó megnyitása teljes képernyőn</string>
     <string name="session_attachment_image_description">%1$d. képmelléklet</string>
     <string name="session_attachment_video_description">%1$d. videómelléklet</string>
+    <string name="session_attachment_video_file_description">Videómelléklet: %1$s</string>
+    <string name="session_attachment_open_video_label">Videó lejátszása teljes képernyőn</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">Saját válasz</string>
     <string name="session_answer_own_type_label">Írja be vagy diktálja le saját válaszát</string>
@@ -138,6 +142,7 @@
     <string name="session_message_placeholder">Üzenet</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">Vissza a fő munkamenethez</string>
+    <string name="session_subagent_main_session">Fő munkamenet</string>
     <string name="session_header_open_from_catch_up_label">Munkamenet megnyitása és az áttekintés bezárása</string>
     <string name="session_header_show_details_label">Munkamenet részleteinek megjelenítése</string>
     <string name="session_header_idle_description">Tétlen</string>
@@ -166,9 +171,8 @@
     <string name="session_shell_load_earlier">Korábbiak betöltése</string>
     <string name="session_shell_output_unavailable_title">A kimenet nem érhető el</string>
     <string name="session_shell_output_unavailable_message">A kiszolgálón már nincs meg ennek a shellnek a kimenete.</string>
-    <string name="session_shell_no_output_yet_title">Még nincs kimenet</string>
     <string name="session_shell_no_output_title">Nincs kimenet</string>
-    <string name="session_shell_no_output_yet_message">A parancs kimenete itt jelenik meg, amint elkészül.</string>
+    <string name="session_shell_waiting_for_output">Várakozás a kimenetre…</string>
     <string name="session_shell_status_stopping">Leállítás…</string>
     <string name="session_shell_status_unavailable">Nem érhető el</string>
     <string name="session_shell_status_interrupted">Megszakított</string>
@@ -221,6 +225,10 @@
         <item quantity="one">%1$d szkript</item>
         <item quantity="other">%1$d szkript</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="one">%1$d háttérfeladat</item>
+        <item quantity="other">%1$d háttérfeladat</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">%1$d mp</string>
     <string name="session_background_work_elapsed_minutes">%1$d p %2$s mp</string>
@@ -239,6 +247,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">Újracsatlakozás: %1$s…</string>
+    <string name="session_call_reconnecting">Újracsatlakozás…</string>
     <string name="session_server_connect_failed">Nem sikerült csatlakozni: %1$s</string>
     <string name="session_server_sign_in_failed">Nem sikerült bejelentkezni: %1$s</string>
     <string name="session_server_pair_again">Újrapárosítás</string>
@@ -268,6 +277,7 @@
     <string name="session_undo_message_failed">Nem sikerült visszavonni az üzenetet: %1$s</string>
     <string name="session_revert_failed">Nem sikerült visszaállítani</string>
     <string name="session_revert_failed_details">Nem sikerült visszaállítani: %1$s</string>
+    <string name="session_request_reply_refused">A kiszolgáló elutasította ezt a választ</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">Nem sikerült átnevezni a munkamenetet</string>
@@ -305,6 +315,9 @@
     <string name="session_starter_project_purpose">Mire való ez a projekt?</string>
     <string name="session_starter_code_tour">Mutasd be röviden a kódot</string>
     <string name="session_starter_recent_changes">Mi változott itt mostanában?</string>
+    <string name="session_starter_get_set_up">Segíts az OpenCode beállításában</string>
+    <string name="session_starter_what_can_you_do">Miben tudsz segíteni?</string>
+    <string name="session_starter_organize_plan">Segíts rendszerezni egy listát vagy tervet</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">Nem sikerült frissíteni a kimenetet</string>

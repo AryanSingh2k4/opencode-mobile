@@ -10,6 +10,7 @@
     <string name="session_background_work_show_shell_label">Hiện đầu ra của shell</string>
     <!-- Goal capsule and panel -->
     <string name="session_goal_show_label">Hiện mục tiêu</string>
+    <string name="session_goal_capsule">Mục tiêu</string>
     <string name="session_goal_following">Đang theo mục tiêu</string>
     <string name="session_goal_paused">Đã tạm dừng mục tiêu</string>
     <string name="session_goal_reached">Đã đạt mục tiêu</string>
@@ -77,6 +78,7 @@
     <string name="session_unread">Chưa đọc</string>
     <string name="session_mute">Tắt thông báo</string>
     <string name="session_muted">Đã tắt thông báo</string>
+    <string name="session_open_at_launch">Mở khi khởi động</string>
     <string name="session_compact">Nhỏ gọn</string>
     <string name="session_fork">Tách nhánh</string>
     <string name="session_toggle_on_description">Bật</string>
@@ -109,6 +111,8 @@
     <string name="session_attachment_open_photo_label">Mở ảnh toàn màn hình</string>
     <string name="session_attachment_image_description">Hình ảnh đính kèm %1$d</string>
     <string name="session_attachment_video_description">Video đính kèm %1$d</string>
+    <string name="session_attachment_video_file_description">Video đính kèm %1$s</string>
+    <string name="session_attachment_open_video_label">Phát video toàn màn hình</string>
     <!-- Composer controls -->
     <string name="session_answer_own_description">Câu trả lời riêng của bạn</string>
     <string name="session_answer_own_type_label">Nhập hoặc đọc câu trả lời riêng của bạn</string>
@@ -136,6 +140,7 @@
     <string name="session_message_placeholder">Tin nhắn</string>
     <!-- Session header -->
     <string name="session_back_to_main_description">Quay lại phiên chính</string>
+    <string name="session_subagent_main_session">Phiên chính</string>
     <string name="session_header_open_from_catch_up_label">Mở phiên và thoát xem cập nhật</string>
     <string name="session_header_show_details_label">Hiện chi tiết phiên</string>
     <string name="session_header_idle_description">Đang rảnh</string>
@@ -164,9 +169,8 @@
     <string name="session_shell_load_earlier">Tải phần trước</string>
     <string name="session_shell_output_unavailable_title">Không có kết quả</string>
     <string name="session_shell_output_unavailable_message">Máy chủ không còn lưu đầu ra của shell này.</string>
-    <string name="session_shell_no_output_yet_title">Chưa có kết quả</string>
     <string name="session_shell_no_output_title">Không có kết quả</string>
-    <string name="session_shell_no_output_yet_message">Kết quả sẽ hiện ở đây khi lệnh xuất ra.</string>
+    <string name="session_shell_waiting_for_output">Đang chờ kết quả…</string>
     <string name="session_shell_status_stopping">Đang dừng…</string>
     <string name="session_shell_status_unavailable">Không có sẵn</string>
     <string name="session_shell_status_interrupted">Bị gián đoạn</string>
@@ -213,6 +217,9 @@
     <plurals name="session_background_work_script_count">
         <item quantity="other">%1$d script</item>
     </plurals>
+    <plurals name="session_background_work_total_count">
+        <item quantity="other">%1$d tác vụ nền</item>
+    </plurals>
     <string name="session_background_work_summary">%1$s · %2$s</string>
     <string name="session_background_work_elapsed_seconds">%1$ds</string>
     <string name="session_background_work_elapsed_minutes">%1$dp %2$ss</string>
@@ -231,6 +238,7 @@
 
     <!-- Server connection pill -->
     <string name="session_server_reconnecting">Đang kết nối lại với %1$s…</string>
+    <string name="session_call_reconnecting">Đang kết nối lại…</string>
     <string name="session_server_connect_failed">Không thể kết nối với %1$s</string>
     <string name="session_server_sign_in_failed">Không thể đăng nhập vào %1$s</string>
     <string name="session_server_pair_again">Ghép cặp lại</string>
@@ -260,6 +268,7 @@
     <string name="session_undo_message_failed">Không thể hoàn tác tin nhắn: %1$s</string>
     <string name="session_revert_failed">Không thể hoàn nguyên</string>
     <string name="session_revert_failed_details">Không thể hoàn nguyên: %1$s</string>
+    <string name="session_request_reply_refused">Máy chủ đã từ chối phản hồi này</string>
 
     <!-- Session sheet errors -->
     <string name="session_sheet_rename_failed_title">Không thể đổi tên phiên</string>
@@ -295,6 +304,9 @@
     <string name="session_starter_project_purpose">Dự án này làm gì?</string>
     <string name="session_starter_code_tour">Giới thiệu sơ lược cho tôi về mã nguồn</string>
     <string name="session_starter_recent_changes">Gần đây có gì thay đổi ở đây?</string>
+    <string name="session_starter_get_set_up">Giúp tôi thiết lập OpenCode</string>
+    <string name="session_starter_what_can_you_do">Bạn có thể giúp tôi việc gì?</string>
+    <string name="session_starter_organize_plan">Giúp tôi sắp xếp danh sách hoặc kế hoạch</string>
 
     <!-- Shell output -->
     <string name="session_shell_refresh_failed">Không thể làm mới kết quả</string>

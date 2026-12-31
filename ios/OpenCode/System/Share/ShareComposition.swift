@@ -39,10 +39,14 @@ nonisolated enum ShareComposition {
     static let microIn = RoleSpring(duration: 0.26, bounce: 0.15)
     static let microOut = RoleSpring(duration: 0.18, bounce: 0)
     static let layout = RoleSpring(duration: 0.34, bounce: 0)
+    /// `Motion.layout` leaving (`Motion.collapse`): a fold closing.
+    static let collapse = RoleSpring(duration: 0.26, bounce: 0)
     /// `Motion.swap`: eases in and out.
     static let swapInDuration = 0.22
     static let swapOutDuration = 0.14
     static let swapScale: CGFloat = 0.96
+    /// `Motion.contentDelay`: content returning after its container has moved.
+    static let contentDelay = 0.05
     static let blurSubtle: CGFloat = 3
     /// `Motion.reduced`: every role under Reduce Motion, an ease in and out.
     static let reducedDuration = 0.20
@@ -83,10 +87,100 @@ nonisolated enum ShareComposition {
     return targets.newSessionProjects.first.map(Destination.newSession)
   }
 
-  /// The message: what was typed, then shared text and links.
+  /// The message: what was typed, then deduplicated shared text and links.
   static func text(message: String, shared: [String]) -> String {
     let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
-    return ([message] + shared).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    var items: [String] = []
+    for entry in shared {
+      appendSharedText(entry, to: &items)
+    }
+    return ([message] + items).filter { !$0.isEmpty }.joined(separator: "\n\n")
+  }
+
+  /// Appends `text` to `items` unless it is empty or duplicates an existing
+  /// entry (exact match, or the same `http`/`https` URL after stripping
+  /// tracking query parameters such as Safari's `utm_campaign=safari_share_1`).
+  /// When two shared URLs match canonically, the one with fewer tracking
+  /// parameters wins.
+  static func appendSharedText(_ text: String, to items: inout [String]) {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !items.contains(trimmed) else { return }
+    if let incoming = canonicalWebURL(trimmed),
+       let index = items.firstIndex(where: { canonicalWebURL($0)?.key == incoming.key }) {
+      let existingCount = canonicalWebURL(items[index])?.trackingCount ?? 0
+      if incoming.trackingCount < existingCount {
+        items[index] = trimmed
+      }
+      return
+    }
+    items.append(trimmed)
+  }
+
+  /// Alternate X hosts folded into `x.com` (mirrors `LinkPreview.swift`, which
+  /// `OpenCodeShare` does not compile).
+  private static let xHosts: Set<String> = [
+    "twitter.com", "www.twitter.com", "mobile.twitter.com", "www.x.com", "mobile.x.com",
+  ]
+
+  /// Tracking query parameters ignored when deduplicating shared URLs (mirrors
+  /// `LinkPreview.swift`, which `OpenCodeShare` does not compile). `utm_*`
+  /// parameters are matched by prefix, and `s`/`t` are stripped on `x.com`.
+  private static let trackingParameters: Set<String> = [
+    "fbclid", "gclid", "dclid", "igshid", "mc_cid", "mc_eid", "ref_src", "ref_url", "si",
+  ]
+
+  private static func isTrackingParameter(_ name: String, host: String) -> Bool {
+    let lower = name.lowercased()
+    if lower.hasPrefix("utm_") || trackingParameters.contains(lower) { return true }
+    // X's share links add `s` (the platform) and `t` (a per-share tracker).
+    return host == "x.com" && (lower == "s" || lower == "t")
+  }
+
+  /// Canonical key and stripped tracking-parameter count for `http`/`https`
+  /// share deduplication. Mirrors `LinkPreviewPolicy.normalized` for scheme/host
+  /// lowercasing, trailing host dots, X host folding, tracking params (including
+  /// `s`/`t` on `x.com`), and trailing path slashes; intentionally keeps
+  /// fragments so distinct sections stay separate when shared (pinned by
+  /// `ShareComposerTests`), strips default ports 80/443, maps empty paths to
+  /// `/`, and sorts remaining query items.
+  static func canonicalWebURL(_ text: String) -> (key: String, trackingCount: Int)? {
+    guard text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+          let url = URL(string: text),
+          var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          let scheme = components.scheme?.lowercased(),
+          scheme == "http" || scheme == "https",
+          var host = components.host?.lowercased(),
+          !host.isEmpty
+    else { return nil }
+    if host.hasSuffix(".") { host.removeLast() }
+    guard !host.isEmpty else { return nil }
+    if xHosts.contains(host) { host = "x.com" }
+    components.scheme = scheme
+    components.host = host
+    if (scheme == "http" && components.port == 80) || (scheme == "https" && components.port == 443) {
+      components.port = nil
+    }
+    if components.path.isEmpty {
+      components.path = "/"
+    } else if components.path.count > 1, components.path.hasSuffix("/") {
+      components.path.removeLast()
+    }
+    var trackingCount = 0
+    if let queryItems = components.queryItems {
+      let kept = queryItems.filter { item in
+        if isTrackingParameter(item.name, host: host) {
+          trackingCount += 1
+          return false
+        }
+        return true
+      }.sorted { lhs, rhs in
+        if lhs.name != rhs.name { return lhs.name < rhs.name }
+        return (lhs.value ?? "") < (rhs.value ?? "")
+      }
+      components.queryItems = kept.isEmpty ? nil : kept
+    }
+    guard let key = components.string else { return nil }
+    return (key, trackingCount)
   }
 
   /// What a send asks for, or nil when the sheet can't send there itself (a

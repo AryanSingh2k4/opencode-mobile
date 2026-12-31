@@ -61,6 +61,8 @@ nonisolated enum OpenCodeServerEvent: Equatable, Sendable {
   case shellEnded(shellID: String)
   /// `experimental.job.updated`, ephemeral too: reconnects re-list running jobs.
   case jobUpdated(OpenCodeJob)
+  /// `rpc.opencode.goal.changed`; nil: the goal was cleared.
+  case goalChanged(sessionID: String, OpenCodeGoal?)
   /// A project's name, repository, or icon metadata changed on the server.
   case projectUpdated(OpenCodeProject)
   /// `model.updated` or `provider.updated` (`.models`), `agent.updated`
@@ -85,6 +87,7 @@ nonisolated enum OpenCodeServerEvent: Equatable, Sendable {
          let .inputCancelled(sessionID, _),
          let .contentBatch(sessionID, _),
          let .messageInvalidated(sessionID),
+         let .goalChanged(sessionID, _),
          let .revertChanged(sessionID, _, _):
       return sessionID
     case let .shellStarted(shell):
@@ -140,6 +143,16 @@ nonisolated enum OpenCodeLiveContentEvent: Equatable, Sendable {
     }
   }
 
+  /// Shows nothing by itself, and content follows right behind.
+  var precedesContent: Bool {
+    switch self {
+    case .stepStarted, .stepStreamed, .textStarted, .reasoningStarted, .reasoningEnded, .toolInputStarted:
+      true
+    default:
+      false
+    }
+  }
+
   var isToolLifecycleEvent: Bool {
     switch self {
     case .toolInputStarted, .toolCalled, .toolSucceeded, .toolFailed:
@@ -165,7 +178,18 @@ nonisolated enum OpenCodeLiveContentEvent: Equatable, Sendable {
     }
   }
 
-  var projectsRows: Bool { transcriptItemID != nil }
+  /// Whether `transcriptItemID` is set, without building it.
+  var projectsRows: Bool {
+    switch self {
+    case .textStarted, .textDelta, .textEnded,
+         .toolInputStarted, .toolInputDelta, .toolInputEnded, .toolCalled,
+         .toolProgress, .toolSucceeded, .toolFailed:
+      true
+    case .stepStarted, .stepStreamed, .stepEnded,
+         .reasoningStarted, .reasoningDelta, .reasoningEnded:
+      false
+    }
+  }
 
   /// `self` followed by `next` as a single delta, when both stream into the same part.
   func appendingDelta(of next: Self) -> Self? {
@@ -201,19 +225,26 @@ nonisolated extension [OpenCodeLiveContentEvent] {
 }
 
 /// Mirrors the official clients' small event flush window while keeping
-/// high-frequency byte/event handling out of reducers. Adjacent deltas for one
-/// part coalesce; a slow subscriber can receive at most 256 semantic mutations
+/// high-frequency byte/event handling out of reducers. A delta after a pause
+/// goes at once; faster ones coalesce per part, at most one flush per
+/// `flushSpacing`; a slow subscriber can receive at most 256 semantic mutations
 /// in one batch. Each flushed text part of a session on screen is projected
 /// to Markdown here, off the main thread, before the reducer asks for it
 /// (`MarkdownStreamClient`).
 actor EventBatcher {
   static let bufferCapacity = 128
+  /// The shortest time between two flushes that deltas ask for. The server
+  /// spaces a part's deltas by 100 ms, so in an ordinary reply none waits.
+  static let flushSpacing: Duration = .milliseconds(75)
   static let offScreenPartByteLimit = 512 * 1024
 
   private let continuation: AsyncThrowingStream<OpenCodeServerEvent, any Error>.Continuation
   private let markdown: MarkdownStreamClient
   private var pending: [String: [OpenCodeLiveContentEvent]] = [:]
   private var flushTask: Task<Void, Never>?
+  private var lastFlush: Duration?
+  private let sleepUntil: @Sendable (Duration) async throws -> Void
+  private let elapsed: @Sendable () -> Duration
   private var isTerminated = false
   private nonisolated struct TextPart {
     let sessionID: String
@@ -221,22 +252,26 @@ actor EventBatcher {
     /// A discarded prefix stays nil until the authoritative end, even after a focus change.
     var text: String? = ""
 
-    mutating func append(_ delta: String, focused: Bool, shed: Bool) {
+    /// Returns whether this delta discarded the prefix.
+    mutating func append(_ delta: String, focused: Bool, shed: Bool) -> Bool {
       if !focused {
-        guard let bytes = text?.utf8.count else { return }
+        guard let bytes = text?.utf8.count else { return false }
         if (shed && !sawStart) || bytes + delta.utf8.count > EventBatcher.offScreenPartByteLimit {
           text = nil
-          return
+          return true
         }
       }
       text?.append(delta)
+      return false
     }
   }
   private var textParts: [String: TextPart] = [:]
+  /// How many of `textParts` still hold their text.
+  private var liveTextPartCount = 0
   /// The stream's buffer size, and its free slots after the last yield.
   private let capacity: Int
   private var remaining: Int
-  private var remainingMeasuredAt = ContinuousClock.now
+  private var remainingMeasuredAt: Duration = .zero
   private let isFocused: @Sendable (String) -> Bool
   private var shedDeltas = 0
   private var shedBatches = 0
@@ -245,8 +280,12 @@ actor EventBatcher {
     continuation: AsyncThrowingStream<OpenCodeServerEvent, any Error>.Continuation,
     markdown: MarkdownStreamClient,
     capacity: Int = EventBatcher.bufferCapacity,
-    isFocused: @escaping @Sendable (String) -> Bool = { _ in true }
+    isFocused: @escaping @Sendable (String) -> Bool = { _ in true },
+    clock: some Clock<Duration> = ContinuousClock()
   ) {
+    let origin = clock.now
+    sleepUntil = { try await clock.sleep(until: origin.advanced(by: $0), tolerance: nil) }
+    elapsed = { origin.duration(to: clock.now) }
     self.continuation = continuation
     self.markdown = markdown
     self.capacity = capacity
@@ -257,7 +296,7 @@ actor EventBatcher {
   /// Half the buffer is waiting on a slow main thread. A reading older than a
   /// second is stale: nothing was emitted since, so the reducer has caught up.
   private var isUnderPressure: Bool {
-    remaining <= capacity / 2 && ContinuousClock.now - remainingMeasuredAt < .seconds(1)
+    remaining <= capacity / 2 && elapsed() - remainingMeasuredAt < .seconds(1)
   }
 
   /// Attach a complete prefix whenever this connection has one: a screen can
@@ -271,10 +310,17 @@ actor EventBatcher {
       switch event {
       case let .textStarted(messageID, ordinal):
         let id = "\(messageID)-text-\(ordinal)"
-        if textParts[id] == nil { textParts[id] = TextPart(sessionID: sessionID, sawStart: true) }
+        if textParts[id] == nil {
+          textParts[id] = TextPart(sessionID: sessionID, sawStart: true)
+          liveTextPartCount += 1
+        }
       case let .textDelta(messageID, ordinal, delta, _):
         let id = "\(messageID)-text-\(ordinal)"
-        textParts[id, default: TextPart(sessionID: sessionID, sawStart: false)].append(delta, focused: focused, shed: shed)
+        let known = textParts.count
+        if textParts[id, default: TextPart(sessionID: sessionID, sawStart: false)].append(delta, focused: focused, shed: shed) {
+          liveTextPartCount -= 1
+        }
+        liveTextPartCount += textParts.count - known
         guard !shed, let text = textParts[id]?.text else { continue }
         if textParts[id]?.sawStart == true {
           event = .textDelta(messageID: messageID, ordinal: ordinal, delta: delta, accumulatedText: text)
@@ -282,7 +328,7 @@ actor EventBatcher {
         if focused { markdown.prepare(id, OpenCodeMarkdownBlock.holdingPendingMarker(text), true) }
       case let .textEnded(messageID, ordinal, text):
         let id = "\(messageID)-text-\(ordinal)"
-        textParts[id] = nil
+        if textParts.removeValue(forKey: id)?.text != nil { liveTextPartCount -= 1 }
         if focused { markdown.prepare(id, text, false) }
       case .reasoningDelta, .toolInputDelta:
         if shed { continue }
@@ -293,12 +339,13 @@ actor EventBatcher {
     }
     // Keep up to 32 offscreen accumulators. Open sessions keep streaming even
     // when many other parts never settle (for example, after a dropped run).
-    if textParts.count > 32 {
+    if liveTextPartCount > 32 {
       let offscreen = textParts.compactMap { id, part in
         part.text != nil && !isFocused(part.sessionID) ? id : nil
       }
       if offscreen.count > 32 {
         for id in offscreen.sorted().prefix(offscreen.count - 32) { textParts[id]?.text = nil }
+        liveTextPartCount -= offscreen.count - 32
       }
     }
     if shed {
@@ -329,53 +376,76 @@ actor EventBatcher {
       flush()
       return
     }
+    let spacing = Self.currentFlushSpacing
+    let now = elapsed()
+    let wait = lastFlush.map { spacing - (now - $0) } ?? .zero
+    // A part's start alone shows nothing, and its first words follow right
+    // behind: sent off without them, they would wait out the spacing.
+    if wait <= .zero, !events.allSatisfy(\.precedesContent) {
+      // Flush this session first so a batch dropped whole under pressure does
+      // not send another session's pending start off alone and start spacing.
+      if flush(sessionID: sessionID) { flush() }
+      return
+    }
     guard flushTask == nil else { return }
-    flushTask = Task {
-#if DEBUG
-      let flushSeconds = ProcessInfo.processInfo.environment["OPENCODE_LAB_SERVER_URL"] != nil
-        ? AnimationTimeScale.shared.wallSeconds(forVirtual: 0.075)
-        : 0.075
-      try? await Task.sleep(for: .seconds(flushSeconds))
-#else
-      try? await Task.sleep(for: .milliseconds(75))
-#endif
+    let deadline = now + (wait > .zero ? wait : spacing)
+    flushTask = Task { [sleepUntil] in
+      try? await sleepUntil(deadline)
       guard !Task.isCancelled else { return }
       self.flush()
     }
   }
 
-  private func flush(sessionID: String) {
-    guard let events = pending.removeValue(forKey: sessionID), !events.isEmpty else { return }
+#if DEBUG
+  private static let isLab = ProcessInfo.processInfo.environment["OPENCODE_LAB_SERVER_URL"] != nil
+#endif
+
+  /// `flushSpacing`, stretched with the lab's slowed clock.
+  private static var currentFlushSpacing: Duration {
+#if DEBUG
+    if isLab {
+      return .seconds(AnimationTimeScale.shared.wallSeconds(forVirtual: flushSpacing / .seconds(1)))
+    }
+#endif
+    return flushSpacing
+  }
+
+  @discardableResult
+  private func flush(sessionID: String) -> Bool {
+    guard let events = pending.removeValue(forKey: sessionID), !events.isEmpty else { return false }
     if pending.isEmpty {
       flushTask?.cancel()
       flushTask = nil
     }
-    emitBatch(sessionID: sessionID, events: events)
+    return emitBatch(sessionID: sessionID, events: events)
   }
 
   func flush() {
     flushTask?.cancel()
     flushTask = nil
     guard !pending.isEmpty else { return }
-    let batches = pending
-    pending.removeAll(keepingCapacity: true)
+    var batches: [String: [OpenCodeLiveContentEvent]] = [:]
+    swap(&batches, &pending)
     for (sessionID, events) in batches where !events.isEmpty {
       guard !isTerminated else { return }
       emitBatch(sessionID: sessionID, events: events)
     }
   }
 
-  private func emitBatch(sessionID: String, events: [OpenCodeLiveContentEvent]) {
+  @discardableResult
+  private func emitBatch(sessionID: String, events: [OpenCodeLiveContentEvent]) -> Bool {
     let events = prepareBatch(events, sessionID: sessionID)
     // Bound all unfinished IDs, including focused parts and discarded prefixes.
     guard textParts.count <= 1024 else {
       AppLog.stream.notice("Event buffer overflow: too many unfinished text parts")
       continuation.finish(throwing: EventStreamOverflow())
       terminate()
-      return
+      return false
     }
-    guard !events.isEmpty else { return }
+    guard !events.isEmpty else { return false }
+    lastFlush = elapsed()
     emit(.contentBatch(sessionID: sessionID, events: events))
+    return true
   }
 
   private func emit(_ event: OpenCodeServerEvent) {
@@ -383,7 +453,7 @@ actor EventBatcher {
     switch continuation.yield(event) {
     case let .enqueued(remaining):
       self.remaining = remaining
-      remainingMeasuredAt = .now
+      remainingMeasuredAt = elapsed()
       if shedDeltas > 0, !isUnderPressure {
         AppLog.stream.notice("Event buffer pressure eased: shedDeltas=\(self.shedDeltas) shedBatches=\(self.shedBatches)")
         shedDeltas = 0
@@ -407,6 +477,7 @@ actor EventBatcher {
     flushTask = nil
     pending.removeAll()
     textParts.removeAll()
+    liveTextPartCount = 0
   }
 }
 
@@ -625,13 +696,15 @@ nonisolated extension OpenCodeClient {
           }
           ServerContact.shared.heard(from: server.persistenceID)
           selfViewReceipts.streamConnected(serverID: server.persistenceID)
+          await OpenCodeReadCache.shared.forgetProjects(serverID: server.persistenceID, onlyOlderThan: .seconds(30))
+          await OpenCodeReadCache.shared.forgetModelCatalogs(serverID: server.persistenceID, onlyOlderThan: .seconds(30))
           progress.connectedAt = DiagnosticsRecorder.processElapsedSeconds()
           DiagnosticsRecorder.shared.stream(.connected, requestID: measured.id, correlation: measured.correlation,
                                             statusCode: http.statusCode, progress: progress)
           // The server frames one `data: {json}` line per event (no event:/id:
           // fields, no multi-line data) plus `: heartbeat` comment lines.
           let decoder = JSONDecoder()
-          for try await line in bytes.lines {
+          for try await var line in bytes.lines {
             watchdog.noteLine()
             link.noteStreamActivity(server)
             let now = DiagnosticsRecorder.processElapsedSeconds()
@@ -645,12 +718,21 @@ nonisolated extension OpenCodeClient {
             guard line.utf8.count - 5 <= 16 * 1_024 * 1_024 else {
               throw OpenCodeClientError(message: "The event stream sent an oversized frame.")
             }
-            // JSON tolerates the whitespace after `data:`.
-            guard let event = try decodeStreamFrame(Data(line.utf8.dropFirst(5)), decoder: decoder) else { continue }
+            // JSON tolerates the whitespace after `data:`. The frame borrows
+            // the line's bytes: `decodeStreamFrame` never keeps its `Data`.
+            let decoded = try line.withUTF8 { bytes in
+              guard let base = bytes.baseAddress, bytes.count > 5 else { return try decodeStreamFrame(Data(), decoder: decoder) }
+              let frame = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: base + 5), count: bytes.count - 5, deallocator: .none)
+              return try decodeStreamFrame(frame, decoder: decoder)
+            }
+            guard let event = decoded else { continue }
             // Before any screen hears it, so the read it starts isn't answered
             // from the catalog it replaces.
             if case .catalogChanged(.models, _) = event {
               await OpenCodeReadCache.shared.forgetModelCatalogs(serverID: server.persistenceID)
+            }
+            if case let .projectUpdated(project) = event {
+              await OpenCodeReadCache.shared.upsertProject(project, for: server.persistenceID)
             }
             if case let .sessionViewChanged(sessionID, idle) = event,
                selfViewReceipts.consumeEcho(serverID: server.persistenceID, sessionID: sessionID, idle: idle) {
@@ -698,7 +780,14 @@ nonisolated extension OpenCodeClient {
     /// `experimental.job.updated`'s job.
     var job: OpenCodeJob?
 
+    /// `rpc.opencode.goal.changed`'s session and goal.
+    var goal: GoalPayload?
+
     private struct JobPayload: Decodable { var info: JobInfo }
+    struct GoalPayload: Decodable {
+      var sessionID: String
+      var goal: Lenient<OpenCodeGoal>?
+    }
 
     private enum CodingKeys: String, CodingKey {
       case type, data, location, _tag
@@ -743,6 +832,9 @@ nonisolated extension OpenCodeClient {
         // Its `info` is a job, not a shell.
         data = nil
         job = (try? container.decodeIfPresent(JobPayload.self, forKey: .data))?.info.job
+      } else if type == "rpc.opencode.goal.changed" {
+        data = nil
+        goal = try? container.decodeIfPresent(GoalPayload.self, forKey: .data)
       } else if let type, Self.handledTypes.contains(type) {
         data = try? container.decodeIfPresent(Payload.self, forKey: .data)
       } else {
@@ -757,7 +849,7 @@ nonisolated extension OpenCodeClient {
       var sessionID: String?
       var parentID: String?
       /// `session.viewed`'s idle watermark, in epoch milliseconds.
-      var idle: Double?
+      var idle: Lenient<EpochMillis>?
       var inboxID: String?
       var title: String?
       var form: Form?
@@ -799,11 +891,6 @@ nonisolated extension OpenCodeClient {
         var delivery: String?
       }
 
-      struct Lenient<Value: Decodable>: Decodable {
-        var value: Value?
-        init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
-      }
-
       /// Where a streamed part belongs, without its text.
       struct Part: Decodable {
         var sessionID: String?
@@ -822,6 +909,7 @@ nonisolated extension OpenCodeClient {
 
   /// One SSE `data:` payload: throws for a server failure frame, nil for a
   /// frame the app ignores. Unhandled event types skip decoding `data`.
+  /// `data` may borrow the caller's bytes, so it must not outlive this call.
   nonisolated static func decodeStreamFrame(
     _ data: Data, decoder: JSONDecoder
   ) throws(OpenCodeClientError) -> OpenCodeServerEvent? {
@@ -855,8 +943,8 @@ nonisolated extension OpenCodeClient {
       guard let id = envelope.data?.sessionID else { return nil }
       return .sessionCreated(sessionID: id, parentID: nil)
     case "session.viewed":
-      guard let id = envelope.data?.sessionID, let idle = envelope.data?.idle else { return nil }
-      return .sessionViewChanged(sessionID: id, idle: Int64(idle))
+      guard let id = envelope.data?.sessionID, let idle = envelope.data?.idle?.value else { return nil }
+      return .sessionViewChanged(sessionID: id, idle: idle.value)
     case "session.revert.staged":
       guard let id = envelope.data?.sessionID, let boundary = envelope.data?.revert?.messageID else { return nil }
       return .revertChanged(sessionID: id, messageID: boundary, committed: false)
@@ -975,8 +1063,8 @@ nonisolated extension OpenCodeClient {
       guard let sessionID = envelope.data?.sessionID else { return nil }
       return .messageInvalidated(sessionID: sessionID)
     case "permission.asked", "form.created":
-      guard let id = envelope.data?.sessionID ?? envelope.data?.form?.sessionID, id != "global" else { return nil }
-      return .attentionChanged(askedSessionID: id)
+      guard let id = envelope.data?.sessionID ?? envelope.data?.form?.sessionID else { return nil }
+      return .attentionChanged(askedSessionID: id == "global" ? nil : id)
     case "permission.replied", "form.replied", "form.cancelled":
       guard envelope.data?.sessionID != nil else { return nil }
       return .attentionChanged(askedSessionID: nil)
@@ -988,6 +1076,8 @@ nonisolated extension OpenCodeClient {
       return .shellEnded(shellID: id)
     case "experimental.job.updated":
       return envelope.job.map { .jobUpdated($0) }
+    case "rpc.opencode.goal.changed":
+      return envelope.goal.map { .goalChanged(sessionID: $0.sessionID, $0.goal?.value) }
     default:
       return nil
     }

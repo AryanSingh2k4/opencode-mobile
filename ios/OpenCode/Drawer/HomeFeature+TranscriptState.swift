@@ -16,6 +16,11 @@ extension HomeFeature {
   /// How stale an unchanged idle snapshot's stamp may get before it's
   /// written again; well inside `lastKnownActivityLifetime`.
   static let snapshotStampInterval: TimeInterval = 30
+  /// How stale an unchanged active snapshot's stamp may get before re-writing
+  /// `home-snapshots.json`; keeps the relaunch activity window tight (well
+  /// inside `lastKnownActivityLifetime`'s 120 s) without rewriting ~600 KB of
+  /// project icons on every event while runs are active.
+  static let activeSnapshotStampInterval: TimeInterval = 15
 }
 
 extension HomeFeature.State {
@@ -27,18 +32,22 @@ extension HomeFeature.State {
       activeSessionParents: parents.isEmpty ? nil : parents, defaultDirectory: defaultDirectory
     )
     let existing = cachedHomeSnapshots[serverID]
-    let changed = existing?.snapshot != snapshot
-    // An unchanged idle list re-stamps only now and then: each stamp
-    // rewrites the whole file, icons included. Running state, shown on a
-    // relaunch only while fresh, re-stamps every time.
+    let attention: Set<String>? = attentionSessionIDs.isEmpty ? nil : attentionSessionIDs
+    let questions: Set<String>? = sidebarUI.questionSessionIDs.isEmpty ? nil : sidebarUI.questionSessionIDs
+    let changed = existing?.snapshot != snapshot || existing?.attentionSessionIDs != attention || existing?.questionSessionIDs != questions
+    // An unchanged list re-stamps only on its interval: each stamp rewrites the
+    // whole file, icons included. Active runs stamp twice as often (15 s) while
+    // any real state change (`changed`) still writes immediately.
+    let stampInterval = activeSessionIDs.isEmpty
+      ? HomeFeature.snapshotStampInterval
+      : HomeFeature.activeSnapshotStampInterval
     let stamps = isConnected && (
       changed
-        || !activeSessionIDs.isEmpty
-        || !(0..<HomeFeature.snapshotStampInterval).contains(existing?.capturedAt.map(now.timeIntervalSince) ?? .infinity)
+        || !(0..<stampInterval).contains(existing?.capturedAt.map(now.timeIntervalSince) ?? .infinity)
     )
     let capturedAt = stamps ? now : existing?.capturedAt
     guard changed || existing?.capturedAt != capturedAt else { return }
-    $cachedHomeSnapshots.withLock { $0[serverID] = CachedHomeSnapshot(serverID: serverID, snapshot: snapshot, capturedAt: capturedAt) }
+    $cachedHomeSnapshots.withLock { $0[serverID] = CachedHomeSnapshot(serverID: serverID, snapshot: snapshot, capturedAt: capturedAt, attentionSessionIDs: attention, questionSessionIDs: questions) }
   }
 
   mutating func initializeInbox() {
@@ -188,8 +197,7 @@ extension HomeFeature.State {
     guard now > Date(timeIntervalSince1970: 0) else { return }
     let priority = transcriptCachePriority(for: session, status: statusSnapshot())
     var updated = cachedTranscriptSnapshots
-    updated.touch(serverID: server.persistenceID, sessionID: session.id, priority: priority, at: now)
-    guard updated != cachedTranscriptSnapshots else { return }
+    guard updated.touch(serverID: server.persistenceID, sessionID: session.id, priority: priority, at: now) else { return }
     $cachedTranscriptSnapshots.withLock { $0 = updated }
   }
 
@@ -240,34 +248,49 @@ extension HomeFeature.State {
     let validNow = now > Date(timeIntervalSince1970: 0) ? now : nil
     let status = statusSnapshot()
     let openID = sessionDetail?.session?.id
+    let serverID = server.persistenceID
+    let pinnedKeys = Set(pinnedSessionKeys)
     var validUpdatedAt: [String: Date] = [:]
+    validUpdatedAt.reserveCapacity(sessions.count)
     var priorities: [String: CachedTranscriptSnapshots.Priority] = [:]
+    priorities.reserveCapacity(sessions.count)
     for session in sessions {
       validUpdatedAt[session.id] = session.updatedAt
-      priorities[session.id] = transcriptCachePriority(for: session, status: status)
+      priorities[session.id] = CachedTranscriptSnapshots.Priority(
+        needsInput: status.attention.contains(session.id),
+        isWorking: status.busy.contains(session.id),
+        isPinned: pinnedKeys.contains("\(serverID)|\(session.id)"),
+        isUnread: status.isUnread(session) && !status.isMuted(session.id)
+      )
     }
-    let serverID = server.persistenceID
     let updates = sessions.first { $0.id == sessionID }.flatMap { session in
       transcriptCache[sessionID].map { items -> [CachedTranscriptSnapshots.Entry] in
         // Reading the open session again and finding nothing new keeps the
         // access time opening it stamped (`touchCachedTranscript`): a fresh
         // stamp on every read rewrote the whole cache file each time.
-        let stamps = session.id == openID && cachedTranscriptSnapshots.entries.first {
-          $0.serverID == serverID && $0.sessionID == session.id
-        }?.items != items
+        let existing = session.id == openID
+          ? cachedTranscriptSnapshots.entries.first { $0.serverID == serverID && $0.sessionID == session.id }
+          : nil
+        let itemsUnchanged = existing.map { $0.items == items } ?? false
+        let stamps = session.id == openID && !itemsUnchanged
         return [CachedTranscriptSnapshots.Entry(
           serverID: serverID,
           sessionID: session.id,
           updatedAt: session.updatedAt,
-          items: items,
+          items: itemsUnchanged ? existing!.items : items,
           lastAccessedAt: stamps ? validNow : nil,
           priority: priorities[session.id]?.nonEmpty
         )]
       }
     } ?? []
     var updated = cachedTranscriptSnapshots
-    updated.upsertEntries(for: serverID, with: updates, validUpdatedAt: validUpdatedAt, priorities: priorities, now: validNow)
-    guard updated != cachedTranscriptSnapshots else { return }
+    guard updated.upsertEntries(
+      for: serverID,
+      with: updates,
+      validUpdatedAt: validUpdatedAt,
+      priorities: priorities,
+      now: validNow
+    ) else { return }
     $cachedTranscriptSnapshots.withLock { $0 = updated }
   }
 

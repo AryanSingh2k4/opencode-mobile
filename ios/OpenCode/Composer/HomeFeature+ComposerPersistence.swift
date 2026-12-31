@@ -117,7 +117,7 @@ extension HomeFeature.State {
     @Dependency(\.composerPersistence) var composerPersistence
     let composer = detail.sessionComposer
     if composer.isEmpty {
-      composerPersistence.clearDraft(server.persistenceID, detail.session?.id, false)
+      composerPersistence.clearDraft(server.persistenceID, detail.session?.id)
     } else {
       composerPersistence.scheduleDraft(
         server.persistenceID,
@@ -137,7 +137,7 @@ extension HomeFeature.State {
     }
     @Dependency(\.composerPersistence) var composerPersistence
     if targetIsDraft, old.isDraft {
-      composerPersistence.clearDraft(server.persistenceID, nil, false)
+      composerPersistence.clearDraft(server.persistenceID, nil)
       return
     }
     guard !old.sessionComposer.isEmpty else { return }
@@ -198,8 +198,10 @@ extension HomeFeature.State {
   }
 
   mutating func restorePersistedDraft(into detail: inout SessionFeature.State, preservesExplicitProject: Bool = false) {
-    guard catchUp == nil, detail.readsOnView else { return }
-    restorePersistedPick(into: &detail)
+    guard catchUp == nil, detail.readsOnView else {
+      restorePersistedPick(into: &detail)
+      return
+    }
     @Dependency(\.composerPersistence) var composerPersistence
     @Dependency(\.promptOutbox) var promptOutbox
     if detail.session == nil {
@@ -212,23 +214,18 @@ extension HomeFeature.State {
             sessions.insert(created, at: 0)
           }
           $lastViewedSessionIDs.withLock { $0[server.persistenceID] = created.id }
-          detail.draftBecameSessionID = created.id
-          detail.session = created
-          detail.familySessions = [created]
-          detail.familyRootID = created.id
-          detail.outboxDraftID = nil
-          composerPersistence.promoteDraftOutboxToSession(server.persistenceID, entry.draftID, created.id)
-          if let nilDraft = composerPersistence.loadDraft(server.persistenceID, nil) {
-            composerPersistence.clearDraft(server.persistenceID, nil, false)
-            if composerPersistence.loadDraft(server.persistenceID, created.id) == nil {
-              composerPersistence.scheduleDraft(server.persistenceID, created.id, nil, nilDraft.draft)
-            }
-          }
+          detail.adoptCreatedSession(
+            created,
+            draftID: entry.draftID,
+            serverID: server.persistenceID,
+            composerPersistence: composerPersistence
+          )
         } else if !preservesExplicitProject, let directory = entry.directory, !directory.isEmpty {
           detail.draftProject = OpenCodeProject.folder(directory, among: detail.projects)
         }
       }
     }
+    restorePersistedPick(into: &detail)
     guard detail.sessionComposer.isEmpty else { return }
     guard composerPersistence.sharedDraft(server.persistenceID, detail.session?.id) == nil else { return }
     guard let restored = composerPersistence.loadDraft(server.persistenceID, detail.session?.id) else { return }

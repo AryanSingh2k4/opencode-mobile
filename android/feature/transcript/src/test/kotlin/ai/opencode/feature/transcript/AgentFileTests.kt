@@ -39,6 +39,26 @@ class AgentFileMarkdownTests {
         assertEquals("https://opencode.ai", urls[2])
     }
 
+    @Test fun windowsAndLineRangeLinksBecomeFileLinks() {
+        val blocks = OpenCodeMarkdownBlock.blocks("""See [one](C:\work\a.ts) and [two](a.ts:84-92).""")
+        val text = (blocks.firstOrNull()?.kind as? Kind.Paragraph)?.text ?: return fail("Expected a paragraph")
+        assertEquals(
+            listOf(AgentFileReference("C:/work/a.ts"), AgentFileReference("a.ts", 84)),
+            text.runs.mapNotNull { run -> run.link?.let(AgentFileReference::fromLinkURL) }.distinct(),
+        )
+    }
+
+    @Test fun phoneLinksStayLinksWithoutACard() {
+        val blocks = OpenCodeMarkdownBlock.blocks("Call [us](tel:555-1234) or [text](sms:555-1234).")
+        val text = (blocks.firstOrNull()?.kind as? Kind.Paragraph)?.text ?: return fail("Expected a paragraph")
+        assertEquals(listOf("tel:555-1234", "sms:555-1234"), text.runs.mapNotNull { it.link }.distinct())
+        assertTrue(cards(blocks).isEmpty())
+    }
+
+    @Test fun aDottedAppSchemeWithAPortIsNotAFile() {
+        assertNull(AgentFileReference.fromLink("com.example.app://localhost:8080"))
+    }
+
     @Test fun mediaAndDocumentsGetOneCardRowAfterTheirFirstMention() {
         val blocks = OpenCodeMarkdownBlock.blocks(
             """
@@ -101,7 +121,7 @@ class ToolSummaryTests {
         val tools = List(9) { tool("read") } + listOf(tool("shell"), tool("shell")) +
             List(6) { tool("opencode_image_edit") } + listOf(tool("opencode_image_edit", OpenCodeToolCall.Status.Error), tool("grep"))
         val header = InlineToolGroupHeader(tools)
-        assertEquals("Used 19 tools", header.title)
+        assertEquals("Ran 2 commands · Used Image edit · Read 9 files, 1 search", header.title)
         assertEquals(1, header.failed)
         assertNull(header.cue)
         assertNull(ToolGroupLabel.failedNotices(tools))
@@ -171,8 +191,8 @@ class ToolSummaryTests {
 
     @Test fun groupsWithToolsKeepTheUsedWording() {
         val notice = OpenCodeTranscriptItem.Notice("n", "Shell failed · swift test", isError = true)
-        assertEquals("Used 1 tool · Shell failed", label(listOf(tool("shell"), notice)))
-        assertEquals("Used 2 tools", label(listOf(tool("read"), tool("read"))))
+        assertEquals("Ran 1 command · Shell failed", label(listOf(tool("shell"), notice)))
+        assertEquals("Read 2 files", label(listOf(tool("read"), tool("read"))))
     }
 
     /** Like the TUI and desktop, a subagent's notice names its agent. */

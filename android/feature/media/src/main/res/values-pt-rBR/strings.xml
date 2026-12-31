@@ -51,6 +51,7 @@
     <!-- File viewer -->
     <string name="media_file_show_preview_description">Mostrar prévia</string>
     <string name="media_file_show_source_description">Mostrar código-fonte</string>
+    <string name="media_file_markdown_too_large">Mostrando código-fonte: este arquivo é muito grande ou complexo para pré-visualizar</string>
     <string name="media_file_unwrap_lines_description">Não quebrar linhas</string>
     <string name="media_file_wrap_lines_description">Quebrar linhas</string>
     <string name="media_file_start_pip_description">Iniciar imagem em imagem</string>
@@ -59,6 +60,9 @@
     <string name="media_file_share_downloading_description">Baixando para compartilhar</string>
     <string name="media_file_confirm_large_message">Este arquivo tem %1$s. Baixar para visualizar neste dispositivo?</string>
     <string name="media_file_download">Baixar</string>
+    <string name="media_file_save_to_downloads">Salvar em Downloads</string>
+    <string name="media_file_saved_to_downloads">Salvo em Downloads</string>
+    <string name="media_file_save_failed">Não foi possível salvar o arquivo em Downloads.</string>
     <string name="media_file_open_in_another_app">Abrir em outro app</string>
     <string name="media_file_no_app_message">Nenhum app neste dispositivo pode abrir este arquivo. Compartilhe para salvar ou enviar para outro lugar.</string>
     <string name="media_file_pdf_page_description">Página %1$d de %2$d</string>
@@ -75,8 +79,10 @@
     <string name="media_file_error_unexpected_response">O servidor enviou uma resposta inesperada.</string>
     <string name="media_file_error_over_limit">O arquivo excede o limite de tamanho para download.</string>
     <string name="media_file_error_size_unknown">O servidor não informou o tamanho do anexo.</string>
+    <string name="media_file_error_cancelled">O download foi cancelado.</string>
 
     <!-- File viewer: download progress. %1$s and %2$s are file sizes, as “1.2 MB” -->
+    <string name="media_file_downloads_channel_name">Downloads</string>
     <string name="media_file_downloading">Baixando…</string>
     <string name="media_file_downloading_size">Baixando %1$s</string>
     <string name="media_file_downloading_progress">Baixando %1$s de %2$s</string>
@@ -104,6 +110,8 @@
 
     <!-- File attachment cards -->
     <string name="media_file_card_open_description">Abrir %1$s</string>
+    <string name="media_inline_audio_error">Não foi possível reproduzir o áudio</string>
+    <string name="media_inline_audio_format">Áudio</string>
 
     <!-- In-app browser -->
     <string name="media_browser_back_to_session_description">Voltar à sessão</string>

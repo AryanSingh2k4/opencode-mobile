@@ -4,10 +4,11 @@ plugins {
 
 // The languages the app is translated into (docs/translating.md).
 val appLanguages = listOf(
-    "en", "am", "az", "bg", "bn", "bs", "ca", "cs", "da", "de", "dz", "el", "es", "et", "fi", "fo",
-    "fr", "hi", "hr", "hu", "hy", "in", "is", "it", "ja", "ka", "km", "ko", "lo", "lt", "lv", "mk",
-    "mn", "ms", "my", "nb", "ne", "nl", "pl", "pt-rBR", "ro", "ru", "si", "sk", "sl", "sq", "sr",
-    "sv", "tg", "th", "tk", "tr", "uk", "uz", "vi", "zh-rCN", "zh-rTW",
+    "en", "am", "ar", "az", "b+pa+Arab", "bg", "bn", "bs", "ca", "cs", "da", "de", "dv", "dz", "el",
+    "es", "et", "fa", "fi", "fo", "fr", "hi", "hr", "hu", "hy", "in", "is", "it", "iw", "ja", "ka",
+    "km", "ko", "lo", "lt", "lv", "mk", "mn", "ms", "my", "nb", "ne", "nl", "pl", "pt-rBR", "ro",
+    "ru", "si", "sk", "sl", "sq", "sr", "sv", "tg", "th", "tk", "tr", "uk", "ur", "uz", "vi",
+    "zh-rCN", "zh-rTW",
 )
 
 val samsungM31Arm64Only = providers.gradleProperty("opencode.samsungM31Arm64Only").orNull == "true"
@@ -20,10 +21,10 @@ android {
             // Galaxy M31 uses a 64-bit Exynos 9611; keep the universal build as the default.
             ndk { abiFilters.add("arm64-v8a") }
         }
-        // This branch tracks the Play Store v0.9.2 baseline. Keep the debug APK's displayed
+        // This branch tracks the public Android v0.9.20 baseline. Keep the debug APK's displayed
         // version metadata aligned with that release unless CI explicitly overrides it.
-        versionCode = providers.environmentVariable("OC_VERSION_CODE").orNull?.toIntOrNull() ?: 2030
-        versionName = providers.environmentVariable("OC_VERSION_NAME").orNull ?: "0.9.2"
+        versionCode = providers.environmentVariable("OC_VERSION_CODE").orNull?.toIntOrNull() ?: 2110
+        versionName = providers.environmentVariable("OC_VERSION_NAME").orNull ?: "0.9.20"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // The release bundle is built unsigned; android-release.yml signs it with the Play upload key.

@@ -1,6 +1,9 @@
 package ai.opencode.feature.drawer
 
 import ai.opencode.core.dependencies.DateClient
+import ai.opencode.core.sharing.NewSessionStart
+import ai.opencode.core.sharing.SharedKeys
+import ai.opencode.core.sharing.shared
 import ai.opencode.core.store.TestStore
 import ai.opencode.feature.composer.ComposerAutocompleteAction
 import ai.opencode.feature.composer.DictationFeature
@@ -91,6 +94,22 @@ class NewSessionDraftTests {
         assertEquals(project, home.makeDraft().second.draftProject)
     }
 
+    @Test
+    fun newSessionsStartInTheServersDefaultDirectoryUnlessSetOtherwise() {
+        val snapshot = OpenCodeHomeSnapshot(projects = projects, sessions = emptyList(), activeSessionIDs = emptySet(), defaultDirectory = "/home/me")
+        val home = HomeFeature.State(server, snapshot)
+        val draft = home.makeDraft().second
+        assertEquals("/home/me", draft.draftProject?.directory)
+        assertEquals("/home/me", draft.recentProjects.first().directory)
+        assertEquals("A folder asked for still wins", projects[3], home.makeDraft(directory = projects[3].directory).second.draftProject)
+
+        shared(SharedKeys.newSessionStart).set(NewSessionStart.RecentProject)
+        assertEquals(projects[0], home.makeDraft().second.draftProject)
+
+        shared(SharedKeys.newSessionStart).set(NewSessionStart.DefaultDirectory)
+        assertEquals("Until the server says", projects[0], home.copy(defaultDirectory = null).makeDraft().second.draftProject)
+    }
+
     /**
      * Every entry point that opens a fresh draft from an existing draft advances `taskIdentity`
      * so the screen's task runs once and loads `models`.
@@ -129,7 +148,7 @@ class NewSessionDraftTests {
                 "modelsResponse.success",
             ) {
                 it.detail { d ->
-                    d.copy(isLoadingModels = false, models = listOf(model), currentModel = model.ref, agentSelection = d.agentSelection.copy(defaultModel = model))
+                    d.copy(isLoadingModels = false, models = listOf(model), currentModel = model.ref, agentSelection = d.agentSelection.copy(defaultModel = model, automaticModel = model.ref))
                 }
             }
             store.receive(

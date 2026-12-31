@@ -154,7 +154,8 @@ extension SessionFeatureTests {
     await store.receive(.earlierHistoryResponse(sessionID: session.id, generation: 0, cursor: nil, .failure(error)))
     #expect(store.state.earlierHistory == .seekingOverlap(cursor: nil))
     #expect(store.state.hasEarlierItems)
-    #expect(store.state.earlierHistoryError == error.message)
+    #expect(store.state.earlierHistoryError == "Couldn’t load earlier messages")
+    #expect(SessionFeature.earlierHistoryUserMessage(for: OpenCodeClientError(message: "Session history is archived", statusCode: 410)) == "Session history is archived")
     #expect(!store.state.isLoadingEarlier)
     await store.send(.showEarlierTapped)
     await store.receive(.earlierHistoryResponse(sessionID: session.id, generation: 0, cursor: nil, .failure(error)))
@@ -294,6 +295,9 @@ extension SessionFeatureTests {
     let session = testSession(id: "ses_empty", title: "Empty", updatedAt: .distantPast)
     let refreshGate = AsyncStream<Void>.makeStream()
     let historyGate = AsyncStream<Void>.makeStream()
+    let jobsGate = AsyncStream<Void>.makeStream()
+    let shellsGate = AsyncStream<Void>.makeStream()
+    let familyGate = AsyncStream<Void>.makeStream()
     let hold = AsyncStream<Void>.makeStream()
     let now = Date(timeIntervalSince1970: 100)
     var initial = makeState(session: session, hasRenderedFirstContentFrame: false)
@@ -307,9 +311,17 @@ extension SessionFeatureTests {
         return []
       }
       $0.openCodeClient.contextUsage = { _, _ in .empty }
-      $0.openCodeClient.runningShells = { _, _ in [] }
+      $0.openCodeClient.runningShells = { _, _ in
+        for await _ in shellsGate.stream { break }
+        return []
+      }
+      $0.openCodeClient.runningJobs = { _, _ in
+        for await _ in jobsGate.stream { break }
+        return []
+      }
       $0.openCodeClient.sessionFamily = { _, root in
-        .init(sessions: [root], activeSessionIDs: [])
+        for await _ in familyGate.stream { break }
+        return .init(sessions: [root], activeSessionIDs: [])
       }
       holdPendingWork(&$0, on: hold.stream)
       $0.openCodeClient.historyPage = { _, _, _ in
@@ -356,8 +368,11 @@ extension SessionFeatureTests {
       $0.hasRenderedFirstContentFrame = true
       $0.requestLoadAttempt = .initial
     }
+    jobsGate.continuation.yield()
     await store.receive(.jobsResponse(sessionID: session.id, .success([])))
+    shellsGate.continuation.yield()
     await store.receive(.shellsResponse(sessionID: session.id, .success([])))
+    familyGate.continuation.yield()
     await store.receive(.familyResponse(.success(.init(sessions: [session], activeSessionIDs: [])))) {
       $0.familyReadAt = now
       $0.pendingWorkPollSeconds = 2
@@ -406,6 +421,7 @@ extension SessionFeatureTests {
         return loadedItems
       }
       $0.openCodeClient.contextUsage = { _, _ in .empty }
+      $0.openCodeClient.holdBackgroundWorkReads(includePendingWork: false)
     }
 
     // 1. Slow initial load in flight: only loading treatment, never empty state.
@@ -474,7 +490,7 @@ extension SessionFeatureTests {
     await store.receive(.acceptedTranscriptUpdated(sessionID: session.id, items: loadedItems))
     #expect(!store.state.isTranscriptLoading)
     #expect(!store.state.showsEmptyState)
-    await store.finish()
+    await store.skipInFlightEffects(strict: false)
   }
 
   @Test func draftBecomingSessionMarksTranscriptFreshAndShowsEmptyStateWhenCleared() async {
@@ -652,13 +668,30 @@ extension SessionFeatureTests {
   @Test func draftCreatedSessionHiddenAndShownAgainKeepsEmptyState() async {
     let project = OpenCodeProject(id: "p", name: "Project", directory: "/project")
     let created = testSession(id: "ses_from_draft", title: "New session", updatedAt: .distantPast)
+    let now = Date(timeIntervalSince1970: 100)
     let hold = AsyncStream<Void>.makeStream()
+    let jobsGate = AsyncStream<Void>.makeStream()
+    let shellsGate = AsyncStream<Void>.makeStream()
+    let familyGate = AsyncStream<Void>.makeStream()
 
     var initial = SessionFeature.State(server: testServer, draftProject: project, projects: [project])
     initial.models = [OpenCodeModel(modelID: "m", providerID: "p", name: "Model")]
     initial.isVisible = true
     let store = TestStore(initialState: initial) { SessionFeature() } withDependencies: {
+      $0.date.now = now
       holdPendingWork(&$0, on: hold.stream)
+      $0.openCodeClient.runningShells = { _, _ in
+        for await _ in shellsGate.stream { break }
+        return []
+      }
+      $0.openCodeClient.runningJobs = { _, _ in
+        for await _ in jobsGate.stream { break }
+        return []
+      }
+      $0.openCodeClient.sessionFamily = { _, root in
+        for await _ in familyGate.stream { break }
+        return .init(sessions: [root], activeSessionIDs: [])
+      }
     }
 
     await store.send(.sessionCreated(created)) {
@@ -687,6 +720,16 @@ extension SessionFeatureTests {
     #expect(!store.state.isTranscriptLoading)
     #expect(store.state.showsEmptyState)
     #expect(store.state.errorMessage == nil)
+
+    // Returning before the first frame restarts the visit's background reads.
+    jobsGate.continuation.yield()
+    await store.receive(.jobsResponse(sessionID: created.id, .success([])))
+    shellsGate.continuation.yield()
+    await store.receive(.shellsResponse(sessionID: created.id, .success([])))
+    familyGate.continuation.yield()
+    await store.receive(.familyResponse(.success(.init(sessions: [created], activeSessionIDs: [])))) {
+      $0.familyReadAt = now
+    }
 
     await store.skipInFlightEffects(strict: false)
   }
@@ -807,6 +850,9 @@ extension SessionFeatureTests {
     let model = OpenCodeModel(modelID: "m", providerID: "p", name: "Model")
     let now = Date(timeIntervalSince1970: 100)
     let hold = AsyncStream<Void>.makeStream()
+    let jobsGate = AsyncStream<Void>.makeStream()
+    let shellsGate = AsyncStream<Void>.makeStream()
+    let familyGate = AsyncStream<Void>.makeStream()
 
     var initial = makeState(session: session, initialTranscriptRequestIsExternal: true, isRunning: true, hasRenderedFirstContentFrame: false)
     initial.queuedInputs = [OpenCodePendingInput(id: "msg_q", text: "Queued prompt", delivery: .queue)]
@@ -815,9 +861,17 @@ extension SessionFeatureTests {
       $0.date.now = now
       $0.dictation.prepare = {}
       $0.openCodeClient.modelCatalog = { _, _ in .init(models: [model]) }
-      $0.openCodeClient.runningShells = { _, _ in [] }
+      $0.openCodeClient.runningShells = { _, _ in
+        for await _ in shellsGate.stream { break }
+        return []
+      }
+      $0.openCodeClient.runningJobs = { _, _ in
+        for await _ in jobsGate.stream { break }
+        return []
+      }
       $0.openCodeClient.sessionFamily = { _, root in
-        .init(sessions: [root], activeSessionIDs: [root.id])
+        for await _ in familyGate.stream { break }
+        return .init(sessions: [root], activeSessionIDs: [root.id])
       }
       holdPendingWork(&$0, on: hold.stream)
     }
@@ -838,8 +892,11 @@ extension SessionFeatureTests {
       $0.isLoadingModels = false
       $0.models = [model]
     }
+    jobsGate.continuation.yield()
     await store.receive(.jobsResponse(sessionID: session.id, .success([])))
+    shellsGate.continuation.yield()
     await store.receive(.shellsResponse(sessionID: session.id, .success([])))
+    familyGate.continuation.yield()
     await store.receive(.familyResponse(.success(.init(sessions: [session], activeSessionIDs: [session.id])))) {
       $0.familyReadAt = now
       $0.pendingWorkPollSeconds = 2
@@ -857,6 +914,9 @@ extension SessionFeatureTests {
     let now = Date(timeIntervalSince1970: 100)
     let refreshGate = AsyncStream<Void>.makeStream()
     let hold = AsyncStream<Void>.makeStream()
+    let jobsGate = AsyncStream<Void>.makeStream()
+    let shellsGate = AsyncStream<Void>.makeStream()
+    let familyGate = AsyncStream<Void>.makeStream()
     let pending = SessionFeature.PendingPrompt(
       messageID: messageID,
       text: "Restored failed prompt",
@@ -885,9 +945,17 @@ extension SessionFeatureTests {
         throw loadError
       }
       $0.openCodeClient.contextUsage = { _, _ in .empty }
-      $0.openCodeClient.runningShells = { _, _ in [] }
+      $0.openCodeClient.runningShells = { _, _ in
+        for await _ in shellsGate.stream { break }
+        return []
+      }
+      $0.openCodeClient.runningJobs = { _, _ in
+        for await _ in jobsGate.stream { break }
+        return []
+      }
       $0.openCodeClient.sessionFamily = { _, root in
-        .init(sessions: [root], activeSessionIDs: [])
+        for await _ in familyGate.stream { break }
+        return .init(sessions: [root], activeSessionIDs: [])
       }
       holdPendingWork(&$0, on: hold.stream)
     }
@@ -923,8 +991,11 @@ extension SessionFeatureTests {
       $0.hasRenderedFirstContentFrame = true
       $0.requestLoadAttempt = .initial
     }
+    jobsGate.continuation.yield()
     await store.receive(.jobsResponse(sessionID: session.id, .success([])))
+    shellsGate.continuation.yield()
     await store.receive(.shellsResponse(sessionID: session.id, .success([])))
+    familyGate.continuation.yield()
     await store.receive(.familyResponse(.success(.init(sessions: [session], activeSessionIDs: [])))) {
       $0.familyReadAt = now
       $0.pendingWorkPollSeconds = 2

@@ -155,8 +155,8 @@ struct RunErrorTests {
     #expect(error("provider.auth").action == .switchModel)
     #expect(error("provider.invalid-request", "Bad tool schema").action == .edit)
     #expect(error("provider.invalid-request", "This model's maximum context length is 200000 tokens").action == .compact)
-    #expect(error("provider.internal", "Overloaded", status: 529).line == "The model is overloaded")
-    #expect(error("provider.internal", "Internal server error", status: 500).line == "The provider had a problem")
+    #expect(error("provider.internal", "Overloaded", status: 529).kindLine == "The model is overloaded")
+    #expect(error("provider.internal", "Internal server error", status: 500).kindLine == "The provider had a problem")
     #expect(error("provider.timeout").action == .tryAgain)
     #expect(error("something.new").line == "The run stopped with an error")
     #expect(error("permission.rejected").isStop)
@@ -534,10 +534,14 @@ struct RunErrorTests {
     }
     await store.receive(\.acceptedTranscriptUpdated)
 
+    let quoteID = UUID(0).uuidString
     await store.send(.quoteTextTapped("Hello")) {
-      $0.draft = "Earlier\n\nTighten the drawer\n\nTighten the drawer\n\n> Hello\n\n"
+      $0.pendingQuotes = [ComposerQuote(id: quoteID, text: "Hello")]
       $0.undoSnapshot = nil
-      $0.composerFocusRequest = 3
+      $0.quoteCommentRequest = quoteID
+    }
+    await store.send(.quoteRemoved(quoteID)) {
+      $0.pendingQuotes = []
     }
     await store.send(.binding(BindingAction<SessionFeature.State>.allCasePaths.draft.embed("Earlier"))) {
       $0.draft = "Earlier"
@@ -561,7 +565,7 @@ struct RunErrorTests {
         restoredDraft: "Earlier\n\nTighten the drawer",
         priorDraft: "Earlier"
       )
-      $0.composerFocusRequest = 4
+      $0.composerFocusRequest = 3
     }
     await store.receive(\.acceptedTranscriptUpdated)
 
@@ -588,7 +592,7 @@ struct RunErrorTests {
         restoredDraft: "Earlier\n\nTighten the drawer",
         priorDraft: "Earlier"
       )
-      $0.composerFocusRequest = 5
+      $0.composerFocusRequest = 4
     }
     await store.receive(\.acceptedTranscriptUpdated)
 
@@ -970,6 +974,7 @@ struct RunErrorTests {
       $0.promptOutbox = PromptOutbox()
       $0.undeliveredPrompts = UndeliveredPrompts()
       $0.dictation.prepare = {}
+      $0.openCodeClient.holdBackgroundWorkReads()
       $0.openCodeClient.clearRevert = { _, _ in }
     }
 
@@ -1002,6 +1007,7 @@ struct RunErrorTests {
       $0.undoSnapshot = nil
     }
     await relaunchedStore.receive(\.acceptedTranscriptUpdated)
+    await relaunchedStore.skipInFlightEffects()
   }
 
   @Test func revertAndRedoCancelInFlightEffectsAndGuardAgainstRunningSession() async {
@@ -1051,9 +1057,7 @@ struct RunErrorTests {
         for await _ in clearGate.stream { break }
       }
       $0.openCodeClient.sendPrompt = { _, _, _, _, _, _, _ in }
-      $0.openCodeClient.waitForIdle = { _, _ throws(OpenCodeClientError) in
-        throw OpenCodeClientError(message: "Idle wait not under test")
-      }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.idleNotUnderTest
     }
 
     await sendStore.send(.redoTapped)

@@ -142,6 +142,7 @@ final class LiveScreenCaptureFeedback {
 /// model value is 0 and window-walking captures skip it.
 @MainActor
 private final class ScreenFlash {
+  nonisolated deinit {}  // swiftlang/swift#88036; see ConnectionMonitor
   private var window: UIWindow?
   private var generation = 0
 
@@ -198,6 +199,7 @@ private final class PassthroughFlashWindow: UIWindow {
 /// unlike the system camera shutter, which some regions force on.
 @MainActor
 final class ShutterSystemSound {
+  nonisolated deinit {}  // swiftlang/swift#88036; see ConnectionMonitor
   /// Louder than the call's cue (0.05), which sits under speech; this plays
   /// alone at the system volume.
   static let peak: Float = 0.4
@@ -213,7 +215,7 @@ final class ShutterSystemSound {
     let samples = VoiceShutterSound.raw.map { $0 * (Self.peak / VoiceShutterSound.peak) }
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("opencode-shutter.wav")
     do {
-      try Self.wav(samples, sampleRate: PCM.sampleRate).write(to: url, options: .atomic)
+      try VoiceCallSoundBank.wavData(from: samples).write(to: url, options: .atomic)
     } catch {
       AppLog.app.error("Couldn’t write the shutter sound: \((error as NSError).domain) \((error as NSError).code)")
       return nil
@@ -228,20 +230,5 @@ final class ShutterSystemSound {
     AudioServicesSetProperty(kAudioServicesPropertyIsUISound, UInt32(MemoryLayout<SystemSoundID>.size), &id, UInt32(MemoryLayout<UInt32>.size), &isUISound)
     soundID = id
     return id
-  }
-
-  /// Mono 16-bit PCM WAV.
-  nonisolated static func wav(_ samples: [Float], sampleRate: Double) -> Data {
-    let rate = UInt32(sampleRate)
-    let dataBytes = UInt32(samples.count * 2)
-    var data = Data()
-    func append<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
-    data.append(contentsOf: Array("RIFF".utf8)); append(36 + dataBytes)
-    data.append(contentsOf: Array("WAVE".utf8))
-    data.append(contentsOf: Array("fmt ".utf8)); append(UInt32(16)); append(UInt16(1)); append(UInt16(1))
-    append(rate); append(rate * 2); append(UInt16(2)); append(UInt16(16))
-    data.append(contentsOf: Array("data".utf8)); append(dataBytes)
-    for sample in samples { append(Int16(max(-1, min(1, sample)) * Float(Int16.max))) }
-    return data
   }
 }

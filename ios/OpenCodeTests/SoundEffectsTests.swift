@@ -52,7 +52,7 @@ struct SoundEffectsTests {
       $0.experimentalFeatures = features(on)
       if let defaults { $0.defaultAppStorage = defaults }
       $0.openCodeClient.sendPrompt = { _, _, _, _, _, _, _ in }
-      $0.openCodeClient.waitForIdle = { _, _ in }
+      $0.openCodeClient.waitForIdle = OpenCodeClient.idleNow
       $0.openCodeClient.getSession = { _, _ in self.session }
       $0.openCodeClient.transcript = { _, _, _ in [] }
       $0.openCodeClient.pendingInputs = { _, _ in [] }
@@ -232,6 +232,9 @@ struct SoundEffectsTests {
     let index = sessions.firstIndex { $0.id == "login" }!
     sessions[index].idleMilliseconds = 2_000
     await store.send(.snapshotRefreshed(.init(projects: [], sessions: sessions, activeSessionIDs: [])))
+    if !store.state.pendingDoneNoticeIdle.isEmpty {
+      await store.receive(\.runningJobsRefreshed)
+    }
   }
 
   @Test(arguments: [(true, false, ["sound.replyDone"]), (false, false, []), (true, true, [])])

@@ -10,7 +10,8 @@ extension HomeFeature.State {
     return sessions.sorted { a, b in
       let aHot = isHot(a), bHot = isHot(b)
       if aHot != bHot { return aHot }
-      return a.updatedAt > b.updatedAt
+      if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+      return a.id < b.id
     }
   }
 
@@ -53,11 +54,27 @@ extension HomeFeature.State {
 
   /// This server's hidden sessions by ID, worked out once for a loop over
   /// the sessions rather than a key built per session.
+  /// Root unarchived sessions including locally hidden ones when not
+  /// searching, so `SidebarProjection` can populate the bottom Hidden section
+  /// and surface hidden sessions that receive a pending request.
+  var sidebarCandidateSessions: [OpenCodeSession] {
+    guard search.isEmpty else { return visibleSessions }
+    let archiving = inboxSidebarStatus.archivedIDs
+    return sessions.filter {
+      $0.parentID == nil && !$0.isArchived && (archiving.isEmpty || !archiving.contains($0.id))
+    }
+  }
+
   var hiddenSessionIDs: Set<String> {
     let hidden = hiddenSessionKeys
-    guard !hidden.isEmpty else { return [] }
+    let entries = sidebarHiddenEntries
+    guard !hidden.isEmpty || !entries.isEmpty else { return [] }
     let prefix = server.persistenceID + "|"
-    return Set(hidden.compactMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil })
+    var ids = Set(hidden.compactMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil })
+    for key in entries.keys where key.hasPrefix(prefix) {
+      ids.insert(String(key.dropFirst(prefix.count)))
+    }
+    return ids
   }
 
   var pinnedSessions: [OpenCodeSession] { drawerSessions.pinned }
@@ -71,7 +88,10 @@ extension HomeFeature.State {
     let prefix = server.persistenceID + "|"
     // This server's pins, by session ID, in order.
     let pinnedIDs = pinnedSessionKeys.compactMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil }
-    guard !pinnedIDs.isEmpty else { return ([], visible.sorted { $0.updatedAt > $1.updatedAt }) }
+    let byRecent: (OpenCodeSession, OpenCodeSession) -> Bool = { a, b in
+      a.updatedAt != b.updatedAt ? a.updatedAt > b.updatedAt : a.id < b.id
+    }
+    guard !pinnedIDs.isEmpty else { return ([], visible.sorted(by: byRecent)) }
     let pinnedSet = Set(pinnedIDs)
     var byID: [String: OpenCodeSession] = [:]
     var recents: [OpenCodeSession] = []
@@ -82,7 +102,7 @@ extension HomeFeature.State {
         recents.append(session)
       }
     }
-    return (pinnedIDs.compactMap { byID[$0] }, recents.sorted { $0.updatedAt > $1.updatedAt })
+    return (pinnedIDs.compactMap { byID[$0] }, recents.sorted(by: byRecent))
   }
 
   /// Waiting sessions first, then newest.
@@ -96,7 +116,8 @@ extension HomeFeature.State {
     }.sorted { a, b in
       let aWaiting = attention.contains(a.id), bWaiting = attention.contains(b.id)
       if aWaiting != bWaiting { return aWaiting }
-      return a.updatedAt > b.updatedAt
+      if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+      return a.id < b.id
     }
   }
 
@@ -143,11 +164,12 @@ extension HomeFeature.State {
     guard var catchUp else { return }
     let status = statusSnapshot()
     let attention = status.attention
+    let archiving = inboxSidebarStatus.archivedIDs
     let byID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     catchUp.syncQueue(
       sessionsByID: byID,
       candidates: catchUpSessions(status),
-      needsCatchUp: { status.needsCatchUp($0) },
+      needsCatchUp: { !archiving.contains($0.id) && status.needsCatchUp($0) },
       needsAttention: { attention.contains($0) }
     )
     guard catchUp != self.catchUp else { return }
@@ -155,7 +177,13 @@ extension HomeFeature.State {
     openCatchUpCard()
   }
 
+  mutating func cancelSelectedTranscriptFetch() {
+    selectedTranscriptFetch?.preflight?.cancel()
+    selectedTranscriptFetch = nil
+  }
+
   mutating func markUnreadLocally(_ session: OpenCodeSession) {
+    if sessionDetail?.session?.id == session.id { sessionDetail?.awaitsInitialViewReceipt = false }
     markAllReceipts[session.id] = nil
     locallyViewedMilliseconds[session.id] = nil
     pendingOpenReadState[session.id] = nil
@@ -212,7 +240,10 @@ extension HomeFeature.State {
   func sessionKey(_ id: String) -> String { "\(server.persistenceID)|\(id)" }
   func isPinned(_ id: String) -> Bool { pinnedSessionKeys.contains(sessionKey(id)) }
   func isMuted(_ id: String) -> Bool { statusSnapshot().isMuted(id) }
-  func isHidden(_ id: String) -> Bool { hiddenSessionKeys.contains(sessionKey(id)) }
+  func isHidden(_ id: String) -> Bool {
+    let key = sessionKey(id)
+    return hiddenSessionKeys.contains(key) || sidebarHiddenEntries[key] != nil
+  }
   /// One implementation, in `StatusSnapshot`, so the drawer's bulk loops and
   /// a single question here can't drift (`statusSnapshot()` reads `@Shared`
   /// and `busySessionIDs` once).
@@ -360,7 +391,7 @@ extension HomeFeature.State {
   }
 
   mutating func syncSeenWatermark(from detail: SessionFeature.State, sessionID: String) {
-    guard detail.readsOnView else { return }
+    guard detail.readsOnView, !detail.awaitsInitialViewReceipt else { return }
     let sessionViewed = max(
       locallyViewedMilliseconds[sessionID] ?? 0,
       detail.viewedIdle[sessionID] ?? 0,
@@ -422,16 +453,39 @@ extension HomeFeature.State {
     $sessionReadDates.withLock { $0[sessionKey(sessionID)] = date }
   }
 
+  private func openReadState(of session: OpenCodeSession) -> PendingOpenReadState {
+    let current = sessions.first(where: { $0.id == session.id }) ?? session
+    return PendingOpenReadState(
+      viewedMilliseconds: unseenCutoffMilliseconds(for: current, wasUnread: false),
+      wasUnread: hasUnreadWatermark(current)
+    )
+  }
+
+  /// The session as a tap will open it from the rows on the phone (`makeDetail`), for its rows alone: nothing is opened,
+  /// marked or remembered. nil without rows, or when the composer holds more than its field on either side of the
+  /// switch: its height would change under them.
+  func openingRows(of session: OpenCodeSession) -> SessionFeature.State? {
+    @Dependency(\.composerPersistence) var composerPersistence
+    guard let items = cachedTranscriptItems(for: session), !items.isEmpty, sessionDetail?.keepsComposerPlain == true,
+          composerPersistence.loadDraft(server.persistenceID, session.id) == nil else { return nil }
+    var next = self
+    let visit = next.nextDetailID()
+    var detail = SessionFeature.State(
+      server: server, session: session, projects: projects, cachedItems: items,
+      isRunning: activeSessionIDs.contains(session.id), navigationID: visit, visit: visit
+    )
+    seedSessionSnapshot(into: &detail)
+    applyOpening(for: session, pending: pendingOpenReadState[session.id] ?? openReadState(of: session), to: &detail)
+    detail.requestsConnectionIsAvailable = isConnected
+    detail.reconcileInvariants()
+    detail.opensInSteps = true
+    return detail.keepsComposerPlain ? detail : nil
+  }
+
   mutating func markReadLocally(_ session: OpenCodeSession) {
     if sessionDetail?.session?.id != session.id,
        pendingOpenReadState[session.id] == nil {
-      let current = sessions.first(where: { $0.id == session.id }) ?? session
-      let wasUnread = hasUnreadWatermark(current)
-      let viewed = unseenCutoffMilliseconds(for: current, wasUnread: false)
-      pendingOpenReadState[session.id] = PendingOpenReadState(
-        viewedMilliseconds: viewed,
-        wasUnread: wasUnread
-      )
+      pendingOpenReadState[session.id] = openReadState(of: session)
     }
     let key = sessionKey(session.id)
     if markAllReceipts[session.id] != nil { markAllReceipts[session.id] = nil }
@@ -454,14 +508,60 @@ extension HomeFeature.State {
     }
   }
 
+  /// Whether `job` belongs to any session in `sessionIDs` or descends from one.
+  func isJobInSessions(_ job: OpenCodeJob, _ sessionIDs: Set<String>, parents: [String: String]) -> Bool {
+    sessionIDs.contains(job.sessionID)
+      || sessionIDs.contains(job.ownerSessionID)
+      || !SessionActivity.ancestors(of: [job.ownerSessionID], parents: parents).isDisjoint(with: sessionIDs)
+  }
+
+  /// Drops tracked background jobs owned by `sessionID` or its known
+  /// descendants and, while a server-wide jobs read is in flight, tombstones
+  /// the session subtree so a stale response cannot resurrect known or
+  /// previously unseen jobs.
+  mutating func purgeRunningJobs(in sessionID: String) {
+    let inFlight = jobsRefreshGate.isInFlight
+    guard inFlight || !runningJobs.isEmpty || !jobChangesDuringRefresh.isEmpty else { return }
+    let parents = knownParents
+    var target: Set<String> = [sessionID]
+    if inFlight {
+      for childID in parents.keys where SessionActivity.hasAncestor(sessionID, above: childID, parents: parents) {
+        target.insert(childID)
+      }
+      deletedSessionsDuringJobsRefresh.formUnion(target)
+    }
+    var removedIDs: [String] = []
+    for (id, job) in runningJobs where isJobInSessions(job, target, parents: parents) {
+      removedIDs.append(id)
+    }
+    if !removedIDs.isEmpty {
+      var next = runningJobs
+      for id in removedIDs { next[id] = nil }
+      runningJobs = next
+    }
+    if inFlight {
+      for (id, change) in jobChangesDuringRefresh {
+        if let job = change, isJobInSessions(job, target, parents: parents) {
+          jobChangesDuringRefresh.updateValue(nil, forKey: id)
+        }
+      }
+      for id in removedIDs {
+        jobChangesDuringRefresh.updateValue(nil, forKey: id)
+      }
+    }
+  }
+
   /// Forgets a session the server has deleted: its row and every
   /// phone-local record keyed by it.
   mutating func purgeSession(_ sessionID: String) {
+    if pendingRename?.sessionID == sessionID { pendingRename = nil }
     sessions.removeAll { $0.id == sessionID }
     sessionPages.search?.results.removeAll { $0.id == sessionID }
     sessionPages.adoptedIDs.remove(sessionID)
     markGone(sessionID)
     inboxSidebarStatus.archived.remove(sessionID)
+    purgeRunningJobs(in: sessionID)
+    pendingDoneNoticeIdle[sessionID] = nil
     activeSessionIDs.remove(sessionID)
     activeSessionParents[sessionID] = nil
     attentionSessionIDs.remove(sessionID)
@@ -471,7 +571,7 @@ extension HomeFeature.State {
     unopenedSeen[sessionID] = nil
     localActivity[sessionID] = nil
     transcriptCache[sessionID] = nil
-    refreshingTranscripts.remove(sessionID)
+    backgroundTranscriptReads.removeValue(forKey: sessionID)?.cancel()
     dirtyCachedTranscriptIDs.removeAll { $0 == sessionID }
     transcriptReadAt[sessionID] = nil
     sessionSnapshots[sessionID] = nil
@@ -491,6 +591,7 @@ extension HomeFeature.State {
     $manuallyUnreadSessionKeys.withLock { _ = $0.remove(key) }
     if mutedSessionKeys.contains(key) { $mutedSessionKeys.withLock { _ = $0.remove(key) } }
     if hiddenSessionKeys.contains(key) { $hiddenSessionKeys.withLock { _ = $0.remove(key) } }
+    purgeSidebarRecords(for: sessionID)
     if lastViewedSessionIDs[serverID] == sessionID {
       $lastViewedSessionIDs.withLock { $0[serverID] = nil }
     }
@@ -498,15 +599,18 @@ extension HomeFeature.State {
   }
 
   nonisolated enum Indicator: Equatable, Sendable {
-    case attention, running, unread, none
+    case attention, running, failed, unread, none
 
-    /// The gauntlet pairs fixture actions with these names; unread and none
-    /// are both "idle" because a finished run reads either way.
+    /// True for finished, unseen runs (both normal unread and failed).
+    var isUnreadLike: Bool { self == .unread || self == .failed }
+
+    /// The gauntlet pairs fixture actions with these names; failed, unread,
+    /// and none are all "idle" because a finished run reads either way.
     var labMarkName: String {
       switch self {
       case .attention: "attention"
       case .running: "running"
-      case .unread, .none: "idle"
+      case .failed, .unread, .none: "idle"
       }
     }
   }
@@ -516,6 +620,10 @@ extension HomeFeature.State {
   nonisolated struct StatusSnapshot: Equatable, Sendable {
     var serverID: String
     var showsActivity: Bool
+    /// Keeps cached unread and pending-attention dots visible while
+    /// reconnecting from a loaded snapshot; live running spinners still
+    /// require `showsActivity`.
+    var showsCachedStatus = false
     var busy: Set<String>
     var attention: Set<String>
     var mutedKeys: Set<String>
@@ -537,11 +645,15 @@ extension HomeFeature.State {
     }
 
     func indicator(for session: OpenCodeSession) -> Indicator {
-      guard showsActivity else { return .none }
+      guard showsActivity || showsCachedStatus else { return .none }
       if attention.contains(session.id) { return .attention }
-      if busy.contains(session.id) { return .running }
+      // Stale running sessions stay quiet instead of flashing unread before
+      // the live snapshot confirms whether they are still running.
+      if busy.contains(session.id) { return showsActivity ? .running : .none }
       // A muted session's read state is kept, just never shown.
-      if isUnread(session), !isMuted(session.id) { return .unread }
+      if isUnread(session), !isMuted(session.id) {
+        return session.outcome == "failed" ? .failed : .unread
+      }
       return .none
     }
 
@@ -553,7 +665,7 @@ extension HomeFeature.State {
     func needsCatchUp(_ session: OpenCodeSession) -> Bool {
       guard session.parentID == nil, !session.isArchived, !isMuted(session.id) else { return false }
       return switch indicator(for: session) {
-      case .attention, .unread: true
+      case .attention, .failed, .unread: true
       case .running, .none: false
       }
     }
@@ -567,6 +679,7 @@ extension HomeFeature.State {
     StatusSnapshot(
       serverID: server.persistenceID,
       showsActivity: isConnected || (connectionStatus == .reconnecting && lastKnownActivityDeadline != nil),
+      showsCachedStatus: snapshotLoaded && connectionStatus == .reconnecting,
       busy: busy ?? busySessionIDs,
       attention: attentionSessionIDs,
       mutedKeys: mutedSessionKeys,
@@ -626,10 +739,8 @@ extension HomeFeature.State {
   /// The drawer button's dot: whether any session besides the open one
   /// needs input or is unread. Muted sessions never light it.
   func drawerBadge(excluding openID: String?) -> DrawerBadge? {
-    guard isConnected || (connectionStatus == .reconnecting && lastKnownActivityDeadline != nil) else {
-      return nil
-    }
     let status = statusSnapshot()
+    guard status.showsActivity || status.showsCachedStatus else { return nil }
     var unreadCandidateIDs: [String] = []
     for session in sessions where session.id != openID && !session.isArchived && !status.isMuted(session.id) {
       if status.attention.contains(session.id) { return .attention }
@@ -659,9 +770,9 @@ extension HomeFeature.State {
     at date: @autoclosure () -> Date
   ) -> String? {
     guard let detail, detail.isAwaitingReply,
-          action == .browser(.askSent)
+          action.isBrowserAskSent
             ? detail.browser.askDraft.isEmpty
-            : action.sendsComposer && !detail.hasPromptContent && !detail.isAnsweringRequest,
+            : action.sendsComposer && !detail.hasPromptContent && !detail.isAnsweringRequest && !detail.sentSideQuestion,
           let rootID = sessionDetail?.familyRootID ?? sessionDetail?.session?.id ?? detail.familyRootID ?? detail.session?.id
     else { return nil }
     noteLocalActivity(sessionID: rootID, at: date())
@@ -682,11 +793,13 @@ extension HomeFeature.State {
     guard !sessionIDs.isEmpty else { return false }
     let parents = parents ?? knownParents
     var changed = false
+    var merged = activeSessionParents
     for (childID, parentID) in SessionActivity.ancestry(of: sessionIDs, parents: parents)
-    where activeSessionParents[childID] != parentID {
-      activeSessionParents[childID] = parentID
+    where merged[childID] != parentID {
+      merged[childID] = parentID
       changed = true
     }
+    if changed { activeSessionParents = merged }
     return changed
   }
 }
@@ -699,5 +812,11 @@ extension SessionFeature.Action {
     case .sendTapped, .queueTapped, .deferredSendReady, .sharedSendRequested: true
     default: false
     }
+  }
+
+  /// Matched by pattern: comparing whole actions with `==` can overflow the
+  /// 1 MB device stack this deep in the reducer chain.
+  var isBrowserAskSent: Bool {
+    if case .browser(.askSent) = self { true } else { false }
   }
 }

@@ -34,8 +34,9 @@ extension SessionFeature {
 
     case .catalogChanged(.models):
       // The first read can land before a cold server's plugins have loaded
-      // theirs. A burst of these restarts one read (`cancelInFlight`).
-      return reloadModels(&state)
+      // theirs. Debounce bursts (e.g. rapid plugin/provider registration) so we
+      // don't fire and cancel redundant `/api/model` reads.
+      return reloadModels(&state, debounce: .milliseconds(250))
 
     case .catalogChanged(.agents):
       // Only a list already shown is stale; one never listed is asked for
@@ -60,27 +61,23 @@ extension SessionFeature {
       if !catalog.models.isEmpty || state.models.isEmpty, state.models != catalog.models {
         state.models = catalog.models
       }
+      if state.session == nil || state.agentSelection.isEnabled,
+         !catalog.models.isEmpty || state.models.isEmpty, state.agentSelection.catalog != catalog {
+        state.agentSelection.catalog = catalog
+      }
       // A pick whose provider or model went away (often one saved before a
       // relaunch) falls back to the session's model rather than fail the send.
       if let pending = state.pendingModel, !state.models.isEmpty, !Self.catalog(state.models, offers: pending) {
         state.pendingModel = nil
         state.currentModel = state.session?.model ?? catalog.defaultModel?.ref
       }
-      // A draft starts on the configured model, else the last one picked,
-      // else its last session's, at the level last picked for it; until the
-      // catalog lands it has none, and a send leaves the choice to the
+      // A draft starts on its agent's model, else the configured one, else the
+      // last one picked, else its last session's, at the level last picked for
+      // it; until the catalog lands it has none, and a send leaves the choice to the
       // server. Until a pick replaces it, each later read chooses again: a
       // cold server's first list can lack the providers that offer it.
       if state.session == nil {
-        let choosesAgain = state.currentModel == nil
-          || (state.currentModel == state.automaticModel && !catalog.models.isEmpty)
-        if choosesAgain {
-          let model = catalog.newSessionModel(
-            levels: state.modelVariants, recents: state.recentModelIDs, lastSession: state.lastSessionModel
-          )
-          if state.currentModel != model { state.currentModel = model }
-          if state.automaticModel != model { state.automaticModel = model }
-        }
+        state.chooseDraftModel()
       } else if state.currentModel == nil {
         state.currentModel = catalog.defaultModel?.ref
       }
@@ -89,7 +86,7 @@ extension SessionFeature {
     case let .modelsResponse(.failure(error)):
       state.isLoadingModels = false
       if state.models.isEmpty {
-        state.modelsLoadError = error.localizedDescription
+        state.modelsLoadError = error.message
       }
       return .none
 
@@ -227,6 +224,8 @@ extension SessionFeature {
       state.isLoading = selectedItems == nil
       let leavingPick = state.pendingModel
       state.familyPendingModels[current.id] = leavingPick
+      state.agentSelection.modelPicks = [:]
+      state.agentSelection.sync = SessionAgentSync()
       let returningPick = state.familyPendingModels.removeValue(forKey: selected.id)
       state.pendingModel = returningPick
       state.currentModel = returningPick ?? selected.model
@@ -260,10 +259,12 @@ extension SessionFeature {
       state.jobs = [:]
       state.jobChangesDuringRefresh = [:]
       state.stoppingIDs = []
+      state.goal = nil
+      state.isSendingGoalCommand = false
+      state.sideQuestions = []
       state.shellOutput = nil
       // The parent's page never stays over a subagent (or back).
       let closesPage = closeBrowser(&state)
-      state.movableWorkKey = nil
       state.movedWorkKeys = []
       state.autoBackgroundClaims = [:]
       state.loadError = nil
@@ -487,8 +488,11 @@ extension SessionFeature {
     state.voice?.moveDraft(to: project.directory)
     // Each folder has its own agents: the last folder's list isn't this one's,
     // so it's dropped and asked for again from the new folder.
-    guard movesFolder, experimentalFeatures(.agentSelection) else { return .none }
-    if !state.primaryAgents.isEmpty { state.primaryAgents = [] }
+    guard movesFolder else { return .none }
+    if !state.primaryAgents.isEmpty {
+      state.primaryAgents = []
+      state.chooseDraftModel()
+    }
     return .send(.agentsRequested)
   }
 
@@ -526,16 +530,19 @@ extension SessionFeature {
 
   /// Starts or restarts a model catalog read for the picker, cancelling any
   /// earlier in-flight read so a retry while loading is never dropped.
-  func reloadModels(_ state: inout State) -> Effect<Action> {
+  func reloadModels(_ state: inout State, debounce: Duration = .zero) -> Effect<Action> {
     if state.models.isEmpty { state.isLoadingModels = true }
     if state.modelsLoadError != nil { state.modelsLoadError = nil }
-    return fetchModels(state)
+    return fetchModels(state, debounce: debounce)
   }
 
-  private func fetchModels(_ state: State) -> Effect<Action> {
+  private func fetchModels(_ state: State, debounce: Duration = .zero) -> Effect<Action> {
     let server = state.server
     let directory = state.session?.directory ?? state.draftProject?.directory
-    return .run { send in
+    return .run { [clock] send in
+      if debounce > .zero {
+        do { try await clock.sleep(for: debounce) } catch { return }
+      }
       do throws(OpenCodeClientError) {
         let catalog = try await openCodeClient.modelCatalog(server, directory)
         guard !Task.isCancelled else { return }

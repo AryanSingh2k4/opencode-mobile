@@ -95,11 +95,15 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
         val switchingTo: OpenCodeServer? = null,
         val connectionErrorMessage: String? = null,
         val credentialsRejected: Boolean = false,
+        /** The folder the server was started in, once it has said; Sessions › Start In's footer names it. */
+        val defaultDirectory: String? = null,
         val notifications: NotificationsStatus = NotificationsStatus(),
         /** What the push shows, fixed as it opens: Settings, or What's New from the drawer's row. */
         val root: Root = Root.settings,
         /** Pages pushed above the root, innermost last. */
         val path: List<SettingsPage> = emptyList(),
+        /** The title of the session Open at Launch names on this server, while one is named. Home fills it. */
+        val openAtLaunchTitle: String? = null,
         val whatsNew: WhatsNewFeature.State = WhatsNewFeature.State(),
         val serverDetails: ServerDetailsFeature.State? = null,
         val connections: ConnectionsFeature.State? = null,
@@ -138,6 +142,7 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
             val switchingTo: OpenCodeServer?,
             val connectionErrorMessage: String?,
             val credentialsRejected: Boolean,
+            val defaultDirectory: String? = null,
         ) : Action
 
         /** Home's notification state changed. */
@@ -255,6 +260,7 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
                 switchingTo = action.switchingTo,
                 connectionErrorMessage = action.connectionErrorMessage,
                 credentialsRejected = action.credentialsRejected,
+                defaultDirectory = action.defaultDirectory,
                 voice = state.voice.copy(server = action.server),
             )
             // Server Details is keyed by the server: a switch opens a fresh page.

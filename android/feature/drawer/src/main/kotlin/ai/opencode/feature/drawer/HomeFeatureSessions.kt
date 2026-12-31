@@ -7,12 +7,14 @@ import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.store.Effect
 import ai.opencode.core.store.PresentationAction
 import ai.opencode.core.store.Reduced
+import ai.opencode.core.store.map
 import ai.opencode.feature.drawer.HomeFeature.Action
 import ai.opencode.feature.drawer.HomeFeature.State
 import ai.opencode.feature.composer.SharedComposerDraft
 import ai.opencode.feature.session.SessionFeature
 import ai.opencode.feature.session.SessionSheetFeature
 import ai.opencode.feature.session.isVoiceAvailable
+import ai.opencode.feature.session.agentApplied
 import ai.opencode.feature.session.modelApplied
 import ai.opencode.feature.session.reconcileInvariants
 import ai.opencode.feature.session.restoreSessionData
@@ -51,6 +53,8 @@ internal fun HomeFeature.reduceSubagent(state: State, id: Int, action: SessionFe
         }
         is SessionFeature.Action.ModelApplied ->
             Reduced(state.notingModel(action.model, action.sessionID).updatingDetail { it.modelApplied(action.model, action.sessionID) })
+        is SessionFeature.Action.AgentApplied ->
+            Reduced(state.notingAgent(action.agent, action.sessionID).updatingDetail { it.agentApplied(action.agent, action.sessionID) }.syncingTopSubagentVoiceTarget(id))
         is SessionFeature.Action.SessionSheet -> {
             val compacted = (action.action as? SessionSheetFeature.Action.Delegate)?.delegate as? SessionSheetFeature.Delegate.Compacted
             val model = compacted?.model
@@ -59,6 +63,7 @@ internal fun HomeFeature.reduceSubagent(state: State, id: Int, action: SessionFe
             else Reduced(state.notingModel(model, sessionID).updatingDetail { it.modelApplied(model, sessionID) })
         }
         is SessionFeature.Action.ModelPicked, is SessionFeature.Action.ModelPickedWithLevel, is SessionFeature.Action.VariantPicked,
+        is SessionFeature.Action.AgentPicked,
         is SessionFeature.Action.PendingRequestsResponse, is SessionFeature.Action.RequestDock,
         -> Reduced(state.syncingTopSubagentVoiceTarget(id))
         is SessionFeature.Action.ViewAcknowledged -> Reduced(state.notingViewAcknowledged(action.sessionID, action.idle))
@@ -68,7 +73,7 @@ internal fun HomeFeature.reduceSubagent(state: State, id: Int, action: SessionFe
     }
 }
 
-/** The call on the root follows the model pick and requests of the subagent on top. */
+/** The call on the root follows the model and agent picks and requests of the subagent on top. */
 private fun State.syncingTopSubagentVoiceTarget(id: Int): State {
     if (subagentStack.lastOrNull()?.navigationID != id) return this
     val detail = subagentStack.last()
@@ -118,6 +123,7 @@ internal fun HomeFeature.reduceSessionDetail(state: State, action: SessionFeatur
                 is VoiceFeature.DelegateAction.PromptAdmitted ->
                     Reduced(state, forwardToSubagents(state, delegate.sessionID, SessionFeature.Action.VoicePromptAdmitted(delegate.sessionID)))
                 is VoiceFeature.DelegateAction.PendingModelApplied -> Reduced(state.notingModel(delegate.model, delegate.sessionID))
+                is VoiceFeature.DelegateAction.AgentApplied -> Reduced(state.notingAgent(delegate.agent, delegate.sessionID))
                 is VoiceFeature.DelegateAction.ModelSwitched -> {
                     val sessionID = delegate.sessionID ?: return Reduced(state)
                     Reduced(state.notingModel(delegate.model, sessionID, replacesPick = true))
@@ -217,6 +223,8 @@ internal fun HomeFeature.reduceSessionDetail(state: State, action: SessionFeatur
 
         is SessionFeature.Action.ModelApplied -> return Reduced(state.notingModel(action.model, action.sessionID))
 
+        is SessionFeature.Action.AgentApplied -> return Reduced(state.notingAgent(action.agent, action.sessionID))
+
         is SessionFeature.Action.SessionSheet -> {
             val compacted = (action.action as? SessionSheetFeature.Action.Delegate)?.delegate as? SessionSheetFeature.Delegate.Compacted
             val model = compacted?.model ?: return Reduced(state)
@@ -231,7 +239,6 @@ internal fun HomeFeature.reduceSessionDetail(state: State, action: SessionFeatur
             val s = state.copy(sessions = listOf(session) + state.sessions.filterNot { it.id == session.id })
                 .updatingSessionReadDates { it + (state.sessionKey(session.id) to session.updatedAt) }
                 .updatingLastViewedSessionIDs { it + (state.server.persistenceID to session.id) }
-                .notingSessionOpened(session)
             // `core` persists the snapshot after this action. A draft's send has a session to follow
             // only now.
             val detail = s.sessionDetail
@@ -246,6 +253,11 @@ internal fun HomeFeature.reduceSessionDetail(state: State, action: SessionFeatur
 }
 
 private fun HomeFeature.reduceSessionDelegate(state: State, delegate: SessionFeature.Delegate): HomeReduced = when (delegate) {
+    is SessionFeature.Delegate.AnswerSideQuestion -> Reduced(
+        state,
+        delegate.answer(state.server).map { Action.SideQuestionFinished(delegate.sessionID, it) },
+    )
+    is SessionFeature.Delegate.CancelSideQuestion -> Reduced(state, Effect.cancel(SessionFeature.CancelID.SideQuestion(delegate.id)))
     is SessionFeature.Delegate.OpenSession -> openSessionFromDelegate(state, delegate)
     is SessionFeature.Delegate.OpenSubagent -> {
         // A Catch Up card swaps its family in place: its swipe is the deck's, so nothing is pushed over it.
@@ -277,6 +289,7 @@ private fun HomeFeature.reduceSessionDelegate(state: State, delegate: SessionFea
         if (state.connectionStatus == HomeConnectionFeature.State.ConnectionStatus.disconnected) Reduced(state)
         else Reduced(state.leavingCatchUp().openingDraft(delegate.directory, reason = "the voice agent opened a draft"))
     is SessionFeature.Delegate.ToggleMute -> Reduced(state, Effect.send(Action.ToggleMute(delegate.sessionID)))
+    is SessionFeature.Delegate.ToggleOpenAtLaunch -> Reduced(state, Effect.send(Action.ToggleOpenAtLaunch(delegate.sessionID)))
     is SessionFeature.Delegate.KeepDraft -> {
         val drafts = state.sharedDrafts
         drafts[delegate.target] = drafts.getOrDefault(delegate.target) { SharedComposerDraft() }.appending(delegate.draft)

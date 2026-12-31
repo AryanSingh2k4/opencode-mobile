@@ -55,7 +55,7 @@ struct ModelVisibilitySettingsFeature {
   nonisolated struct Provider: Equatable, Identifiable, Sendable {
     var id: String
     var models: [OpenCodeModel]
-    var title: String { ModelProviderGroup.title(for: id) }
+    var title: String { models.first?.providerTitle ?? id }
     var canonicalID: String? { models.first?.canonicalProviderID }
   }
 
@@ -71,6 +71,8 @@ struct ModelVisibilitySettingsFeature {
 
   @Dependency(\.openCodeClient) var openCodeClient
   @Dependency(\.haptics) var haptics
+
+  nonisolated static let fallbackLoadError = "Couldn’t load models"
 
   nonisolated private enum CancelID { case load }
 
@@ -97,7 +99,9 @@ struct ModelVisibilitySettingsFeature {
 
       case let .modelsLoaded(.failure(error)):
         state.isLoading = false
-        if state.models.isEmpty { state.loadError = error.localizedDescription }
+        if state.models.isEmpty {
+          state.loadError = ServerConnectionNotice.sanitizedDetail(error.message) ?? Self.fallbackLoadError
+        }
         return .none
 
       case let .modeChanged(mode):
@@ -216,7 +220,9 @@ struct ModelVisibilitySettingsView: View {
         ContentUnavailableView {
           Label("Couldn’t Load Models", systemImage: "exclamationmark.triangle")
         } description: {
-          Text(error)
+          if error != ModelVisibilitySettingsFeature.fallbackLoadError {
+            Text(error)
+          }
         } actions: {
           Button("Try Again") { store.send(.task) }
         }
@@ -238,7 +244,7 @@ struct ModelVisibilityProviderView: View {
 
   var body: some View {
     let provider = store.state.provider(providerID)
-    let providerTitle = provider?.title ?? ModelProviderGroup.title(for: providerID)
+    let providerTitle = provider?.title ?? providerID
     let visibility = store.visibility
     let providerShown = !visibility.hiddenProviderIDs.contains(providerID)
     let models = provider.map { ModelSearch.rank($0.models, query: filter) } ?? []
